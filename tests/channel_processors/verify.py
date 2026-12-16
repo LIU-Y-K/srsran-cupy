@@ -23,6 +23,14 @@ def host_stages(stages):
     return {key: to_host(value) for key, value in stages.items()}
 
 
+def coding_paths(result):
+    diag = result.diagnostics.get("coding", result.diagnostics)
+    return {
+        key: value for key, value in diag.items()
+        if key.endswith("_path") or key.startswith("ldpc_public_")
+    }
+
+
 def save_trace(folder, name, arrays):
     path = folder / (name + ".npz")
     with path.open("xb") as stream:
@@ -53,7 +61,7 @@ def official(direction, index, folder=None):
         for key in ("harq", "csi1", "csi2"):
             check(np.array_equal(arrays[key], to_host(getattr(result, key))), "UCI binding")
     row = compare(direction, cfg, original, expected, arrays, result.diagnostics)
-    row.update(name=name, stages=len(arrays), config=cfg)
+    row.update(name=name, stages=len(arrays), config=cfg, coding=coding_paths(result))
     if folder:
         row["sha256"] = save_trace(folder, name, arrays)
     check(row["passed"], name + ": " + str(row["checks"]))
@@ -139,6 +147,8 @@ def loopback(direction, folder=None):
         fft=n,
         config=cfg,
         rx_config=rx_cfg,
+        tx_coding=coding_paths(tx),
+        rx_coding=coding_paths(rx),
         tb_crc_ok=bool(rx.tb_crc_ok),
         input_sha256=hashlib.sha256(original.tobytes()).hexdigest(),
     )

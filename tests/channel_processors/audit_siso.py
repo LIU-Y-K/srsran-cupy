@@ -6,14 +6,14 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from verify import check, loopback, xp
+from verify import check, loopback, xp, to_host
 from srsran_cupy import channel_coding, channel_estimation, modulation, precoding, sequences
 from srsran_cupy.channel_coding import ldpc
 from srsran_cupy.channel_processors import _coding, modem
 from srsran_cupy.lower_phy import OfdmDemodulator, OfdmModulator
 
 
-def audit(direction):
+def _audit_one(direction, seed, retained):
     # 通过函数代码对象识别已经导入的别名，保留实际执行顺序。
     public = [
         ldpc.segment_tx, channel_coding.crc_bits, ldpc.encode, ldpc.rate_match,
@@ -41,7 +41,7 @@ def audit(direction):
             stack.enter_context(patch.object(_coding, key, side_effect=AssertionError(key)))
         sys.setprofile(capture)
         try:
-            row = loopback(direction)
+            row = loopback(direction, seed=seed, retained=retained)
         finally:
             sys.setprofile(previous)
     missing = set(names.values()) - set(calls)
@@ -51,7 +51,43 @@ def audit(direction):
         split = calls.index(names[OfdmModulator.modulate_batch.__code__])
         check(name in calls[:split] and name in calls[split+1:], f"TX/RX {name}")
     row["calls"] = calls
+    row["seed"] = seed
     return row
+
+
+def audit(direction):
+    # A 返回的数组仍由调用者持有。跑完 B 后再读同一批引用，检查缓存复用。
+    first, second = {}, {}
+    row = _audit_one(direction, 2401, first)
+    snapshot = {k: to_host(v).tobytes() for k, v in first.items()}
+    other = _audit_one(direction, 2402, second)
+    check(row["input_sha256"] != other["input_sha256"], "identical A/B payload")
+    check(snapshot["samples"] != to_host(second["samples"]).tobytes(), "stale OFDM samples")
+    for key, value in first.items():
+        check(snapshot[key] == to_host(value).tobytes(), "overwritten stage " + key)
+    row["retained_arrays"] = len(first)
+    row["second"] = other
+    return row
+
+
+def reject_replay(direction):
+    # 两次都执行公共译码，但故意把 A 的有效结果交给 B。仅看 CRC 会漏检。
+    real = ldpc.decode
+    saved = []
+
+    def replay(*args, **kwargs):
+        saved.append(real(*args, **kwargs))
+        return saved[0]
+
+    with patch.object(ldpc, "decode", replay):
+        try:
+            loopback(direction, seed=2401)
+            loopback(direction, seed=2402)
+        except ValueError as exc:
+            if len(saved) == 2 and str(exc) == direction + " TB/CRC":
+                return
+            raise
+    raise AssertionError("stale decoded TB accepted")
 
 
 if __name__ == "__main__":

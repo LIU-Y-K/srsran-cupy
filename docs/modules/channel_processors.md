@@ -77,7 +77,9 @@ OfflineSlot(numerology, grid_n_rb, dft_size) 复用 3 号的两个 OFDM 实例�
 
 接收结果的逐码块诊断见 [RFC 0004 §3.1](../../rfcs/0004-channel-processors.md)。汇总前先检查 `syndrome_weight_available`。公共译码未收敛时 `syndrome_weight` 为 `None`。统一框架当前的 group9 源码指纹未覆盖 2、5、6、8 号，请同时保留 verify 生成的 summary.json 中的 hashes，其中包含整个 src/srsran_cupy 下的 Python 和 JSON 文件。
 
-在仓库根目录选择后端后运行以下命令。第一项记录两条链的实际调用顺序，运行中禁用本地 LDPC 编码、速率匹配、批量恢复及译码。第二项另测异常传播、均衡输出对载荷的影响及矩阵方向。第三项使用统一框架，双后端需要可用的 GPU。
+在仓库根目录选择后端后运行以下命令。第一项记录两条链的实际调用顺序，运行中禁用本地 LDPC 编码、速率匹配、批量恢复及译码。第二项是须单独执行的集成检查，含两向异常传播、受控翻转译码位、均衡输出擦除及矩阵方向。第三项使用统一框架，双后端需要可用的 GPU。
+
+统一框架的两个同向 peer 测试保留历史载荷，另用 NumPy 的 `default_rng(seed).integers(256, size=字节数, dtype=np.uint8)` 依次生成 A（2401）和 B（2402）。每次检查原始字节及独立 CRC，并在 B 后逐字节检查 A 留存的阶段。另将 A 的有效译码结果重放给 B，要求验收器拒绝。独立审计输出包含 A、B 各自的输入 SHA-256 和调用记录。
 
 ```text
 python -I -B tests/channel_processors/audit_siso.py

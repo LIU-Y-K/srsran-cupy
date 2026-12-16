@@ -25,6 +25,20 @@ def test_siso_no_private_coding(link, direction):
     assert result["passed"] and result["tb_crc_ok"]
 
 
+@pytest.mark.parametrize("direction", ["pdsch", "pusch"])
+def test_corrupt_public_decoder_bit(link, direction, monkeypatch):
+    decode = ldpc.decode
+
+    def flip(*args, **kwargs):
+        result = decode(*args, **kwargs)
+        result.bits[0] ^= xp.uint8(1)
+        return result
+
+    monkeypatch.setattr(ldpc, "decode", flip)
+    with pytest.raises(ValueError, match="TB/CRC"):
+        link.loopback(direction, seed=2401)
+
+
 @pytest.mark.parametrize("wrong_rnti", [False, True])
 def test_public_syndrome_availability(link, wrong_rnti):
     from verify import fixture, sch
@@ -52,7 +66,8 @@ def test_public_syndrome_availability(link, wrong_rnti):
     (channel_estimation, "estimate_channel"), (channel_estimation, "equalize"),
     (_coding, "_public_crc_check"),
 ])
-def test_public_errors_propagate(link, monkeypatch, owner, name):
+@pytest.mark.parametrize("direction", ["pdsch", "pusch"])
+def test_public_errors_propagate(link, monkeypatch, owner, name, direction):
     error = RuntimeError(name)
 
     def fail(*args, **kwargs):
@@ -60,7 +75,7 @@ def test_public_errors_propagate(link, monkeypatch, owner, name):
 
     monkeypatch.setattr(owner, name, fail)
     with pytest.raises(RuntimeError) as caught:
-        link.loopback("pdsch")
+        link.loopback(direction)
     assert caught.value is error
 
 

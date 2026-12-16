@@ -119,13 +119,17 @@ def cross_configs():
     )
 
 
-def loopback(direction, folder=None):
+def loopback(direction, folder=None, *, seed=None, retained=None):
     dl = direction == "pdsch"
     if direction == "cross":
         cfg, rx_cfg = cross_configs()
     else:
         cfg = rx_cfg = fixture(direction, 1 if dl else 0)[0]
-    tb = ((xp.arange(cfg["tbs_bits"] // 8, dtype=xp.int32) * 37 + 19) % 256).astype(xp.uint8)
+    size = cfg["tbs_bits"] // 8
+    if seed is None:
+        tb = ((xp.arange(size, dtype=xp.int32) * 37 + 19) % 256).astype(xp.uint8)
+    else:
+        tb = xp.asarray(np.random.default_rng(seed).integers(256, size=size, dtype=np.uint8))
     original = to_host(tb).copy()
     tx = (sch.pdsch_tx if cfg["direction"] == "pdsch" else sch.pusch_tx_offline)(tb, cfg)
     n = 1 << (12 * cfg["grid_n_rb"]).bit_length()
@@ -152,6 +156,10 @@ def loopback(direction, folder=None):
         tb_crc_ok=bool(rx.tb_crc_ok),
         input_sha256=hashlib.sha256(original.tobytes()).hexdigest(),
     )
+    if retained is not None:
+        retained.update({"tx_" + k: v for k, v in tx.stages.items()})
+        retained.update({"rx_" + k: v for k, v in rx.stages.items()})
+        retained.update(samples=trace.samples, restored=trace.rx_grid, input_tb=tb, output_tb=rx.tb_bytes)
     if folder:
         stages = {"tx_" + k: v for k, v in tx.stages.items()}
         stages.update({"rx_" + k: v for k, v in rx.stages.items()})

@@ -17,21 +17,29 @@ NOTICES = {
 
 
 def required_ids(root, spec, backend):
-    path = root / "tools/coverage" / f"{spec.folder}-{backend}.json"
+    return folder_ids(root, spec.folder, backend)
+
+
+def folder_ids(root, folder, backend):
+    path = root / "tools/coverage" / f"{folder}-{backend}.json"
     if path.is_symlink():
         raise ValueError("Linked coverage file")
-    return coverage(path.read_bytes(), spec.folder)
+    return coverage(path.read_bytes(), folder)
 
 
 def review_selection(root, spec, backend, ids):
     """Validate the independent collection before running any module tests."""
-    core = set(required_ids(root, spec, backend))
+    return review_folder(root, spec.folder, backend, ids)
+
+
+def review_folder(root, folder, backend, ids):
+    core = set(folder_ids(root, folder, backend))
     actual = set(ids)
     missing = core - actual
     if missing:
-        raise ValueError(f"{spec.folder}/{backend}: missing core coverage: {sorted(missing)[:3]}")
-    if len(actual) != len(ids) or not all(module_id(node, spec.folder) for node in ids):
-        raise ValueError(f"{spec.folder}/{backend}: duplicate or foreign test ID")
+        raise ValueError(f"{folder}/{backend}: missing core coverage: {sorted(missing)[:3]}")
+    if len(actual) != len(ids) or not all(module_id(node, folder) for node in ids):
+        raise ValueError(f"{folder}/{backend}: duplicate or foreign test ID")
     added = sorted(actual - core)
     if VERSION == 1 and added:
         raise ValueError("Version 1 requires exact coverage")

@@ -31,8 +31,10 @@ def full_suite(backend, *, snapshot=False):
     marker = "not gpu" if backend == "numpy" else "not cpu"
     code = pytest.main(["-q", "-ra", "-m", marker, "-p", "no:cacheprovider"], plugins=[audit])
     stats = dict(audit.summary(), exit_code=int(code))
-    write_json(OUTPUT / f"pytest-{backend}.json", stats)
-    check_selection(ROOT, stats["selected"], backend)
+    try:
+        stats["integration"] = check_selection(ROOT, stats["selected"], backend)
+    finally:
+        write_json(OUTPUT / f"pytest-{backend}.json", stats)
     require_complete(stats, collected, collected)
     return 0
 

@@ -30,6 +30,8 @@ SRSRAN_UPSTREAM_ROOT="$UPSTREAM" python -B tools/run_tests.py --modules group3 -
 
 每端全仓和模块分开收集。模块在执行前冻结本次完整 ID 列表，逐项比较实际选中与执行的 ID 和顺序。完整 CI 还将每组 ID 与全仓预收集中的对应目录逐项比较。只有核心用例的参数、属性和标准输出可用于适配器的原始向量及内部循环验收。所有用例都进入通过数和总数。
 
+[NumPy 联调核心](coverage/integration-numpy.json)与[CuPy 联调核心](coverage/integration-cupy.json)各含 27 项。按 `tests/integration/` 目录选取完整 node ID，包含参数化拓扑、算法、调制方式及无联调标记的判据自测。保留各模块对联调文件的声明检查。即使多个组引用同一文件，用例也只在全仓计一次。`pytest-<后端>.json` 的 `integration` 记录核心数、新增 ID 与总数。评审提升核心时要核对两端清单及对应指纹，保留历史 ID。未经评审的新增项只影响当次覆盖。
+
 模块 JSON 的 `tests.core` 是核心数量，`tests.added` 列出新增 ID，`tests.selected` 与 `tests.executed_ids` 分别记录选中与实际执行 ID。CSV 和 Markdown 报告列明新增数量，Orin 公开摘要只发布计数。下表列核心数。以 #22 为例，2 号两端新增 4 项非法配置、3 项全长扰码、1 项 LLR 舍入，CuPy 另增 3 项缓冲区复用。实际选中 1,682 / 1,691。
 
 | 模块 | 核心 NumPy / CuPy | 另核对的内部覆盖 | 计时 |

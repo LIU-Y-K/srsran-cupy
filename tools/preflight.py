@@ -8,7 +8,7 @@ import sys
 from cpp_runner import SOURCES
 from pytest_gate import Audit, check_backend
 from module_manifest import BACKENDS
-from registry import MODULES, PYTEST_ONLY, inventory, required_ids, review_selection
+from registry import MODULES, PYTEST_ONLY, folder_ids, inventory, required_ids, review_folder, review_selection
 from records import write_json
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,11 +20,13 @@ def check_files(root):
     pending = {p["folder"] for p in PYTEST_ONLY.values()}
     for path, pattern, expected in (
         (tools / "adapters", "*.py", {"__init__.py"} | {f"{f}.py" for f in folders}),
-        (tools / "coverage", "*.json", {f"{f}-{b}.json" for f in folders for b in BACKENDS}),
+        (tools / "coverage", "*.json", {f"{f}-{b}.json" for f in folders | {"integration"} for b in BACKENDS}),
     ):
         files = list(path.glob(pattern))
         if {p.name for p in files} != expected or any(p.is_symlink() for p in files):
             raise ValueError(f"Unexpected or missing files in {path}")
+    for backend in BACKENDS:
+        folder_ids(root, "integration", backend)
     packages = {s.package.split(".")[0] for s in MODULES.values()}
     packages.update(p["package"].split(".")[0] for p in PYTEST_ONLY.values())
     src = root / "src/srsran_cupy"
@@ -65,17 +67,23 @@ def check_selection(root, selected, backend):
         path = node.partition("::")[0].split("/")
         if len(path) > 2 and path[0] == "tests" and path[1] not in folders:
             raise ValueError("Undeclared test directory")
+    # A shared bridge counts once in full pytest, even when several groups declare it.
+    integration = [i for i in selected if i.startswith("tests/integration/")]
+    core, added = review_folder(root, "integration", backend, integration)
+    print(f"integration/{backend}: {len(core)} core + {len(added)} additional", flush=True)
+    integration_stats = dict(core=len(core), added=added, total=len(integration))
     for key, spec in MODULES.items():
         ids = [i for i in selected if i.startswith(f"tests/{spec.folder}/")]
         core, added = review_selection(root, spec, backend, ids)
         if added:
             print(f"{key}/{backend}: {len(core)} core + {len(added)} additional", flush=True)
         for bridge in spec.integration:
-            if not any(i.startswith(f"tests/integration/{bridge}.py::") for i in selected):
+            if not any(i.startswith(f"tests/integration/{bridge}.py::") for i in integration):
                 raise ValueError(f"{key}/{backend}: missing integration {bridge}")
     for key, spec in PYTEST_ONLY.items():
         if not any(i.startswith("tests/" + spec["folder"] + "/") for i in selected):
             raise ValueError(f"{key}/{backend}: no pytest-only items")
+    return integration_stats
 
 
 def collect(backend, output=None):

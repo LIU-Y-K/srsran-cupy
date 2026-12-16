@@ -6,6 +6,7 @@ import pytest
 from srsran_cupy import channel_estimation, modulation, precoding, sequences
 from srsran_cupy.channel_coding import ldpc
 from srsran_cupy.channel_processors import _coding, dl
+from srsran_cupy.channel_processors._coding import _public_ldpc
 from srsran_cupy.common.backend import xp
 
 pytestmark = pytest.mark.integration
@@ -63,3 +64,20 @@ def test_weight_adapter_is_plain_transpose():
     layers = xp.asarray([[1, 0], [0, 1]], dtype=xp.complex64)
     actual = precoding.apply_precoding(layers, dl._public_weights(weights), quantize_cbf16=False)
     xp.testing.assert_array_equal(actual, weights)
+
+
+@pytest.mark.parametrize("observations,ordered", [
+    ((80, -40, 0), False),
+    ((80, -41, 0), True),
+    ((100, 100, -100), True),
+])
+def test_recovery_checks_absolute_sum_before_combining(observations, ordered):
+    # BG2、Z=2，无 filler。QPSK 交织后，恢复序号 0、100、200 分别来自下标 0、200、197。
+    meta = dict(Zc=2, K=20, Kprime=20, Ncb=100, Qm=2,
+                codeblocks=[dict(E=204, cw_offset=0)])
+    llr = xp.zeros(204, dtype=xp.int8)
+    llr[0] = observations[0]
+    llr[200] = observations[1]
+    llr[197] = observations[2]
+    reason = _public_ldpc.recovery_restriction(llr, meta)
+    assert (reason is not None) == ordered

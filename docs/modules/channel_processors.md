@@ -75,6 +75,8 @@ OfflineSlot(numerology, grid_n_rb, dft_size) 复用 3 号的两个 OFDM 实例�
 
 ### 重现与判读
 
+接收结果的逐码块诊断见 [RFC 0004 §3.1](../../rfcs/0004-channel-processors.md)。汇总前先检查 `syndrome_weight_available`。公共译码未收敛时 `syndrome_weight` 为 `None`。统一框架当前的 group9 源码指纹未覆盖 2、5、6、8 号，请同时保留 verify 生成的 summary.json 中的 hashes，其中包含整个 src/srsran_cupy 下的 Python 和 JSON 文件。
+
 在仓库根目录选择后端后运行以下命令。第一项记录两条链的实际调用顺序，运行中禁用本地 LDPC 编码、速率匹配、批量恢复及译码。第二项另测异常传播、均衡输出对载荷的影响及矩阵方向。第三项使用统一框架，双后端需要可用的 GPU。
 
 ```text

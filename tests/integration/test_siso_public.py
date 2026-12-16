@@ -25,6 +25,25 @@ def test_siso_no_private_coding(link, direction):
     assert result["passed"] and result["tb_crc_ok"]
 
 
+@pytest.mark.parametrize("wrong_rnti", [False, True])
+def test_public_syndrome_availability(link, wrong_rnti):
+    from verify import fixture, sch
+
+    cfg, grid, _ = fixture("pusch", 0)
+    if wrong_rnti:
+        cfg["rnti"] ^= 1
+    result = sch.pusch_rx(xp.asarray(grid), cfg)
+    block, = result.diagnostics["coding"]["codeblocks"]
+    assert block["decoder_path"] == "channel_coding.ldpc.decode"
+    assert result.tb_crc_ok == (not wrong_rnti)
+    assert block["parity_ok"] == (not wrong_rnti)
+    assert block["syndrome_weight_available"] == (not wrong_rnti)
+    if wrong_rnti:
+        assert block["syndrome_weight"] is None
+    else:
+        assert block["syndrome_weight"] == 0
+
+
 @pytest.mark.parametrize("owner,name", [
     (ldpc, "encode"), (ldpc, "rate_dematch"), (ldpc, "decode"),
     (modulation.Scrambler, "scramble_bits"), (modulation.Descrambler, "descramble_soft"),

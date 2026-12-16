@@ -2,7 +2,7 @@
 
 **v0.7 · 2026-12-15 · 集中迁移实施版，待团队评审**
 
-1 号负责首次工程接入、统一测试、跨模块协调、缓存预算和 Orin 复验。3、4、7 号保留各自算法与原有验证的贡献，复核后接管维护。6、8、9 号已接入统一正确性框架。2、5 号按[接入范例](srsran-cupy标准模块接入范例-4号序列与DMRS.md)自行接入。原交付与各次受测提交独立留档。
+1 号负责首次工程接入、统一测试、跨模块协调、缓存预算和 Orin 复验。3、4、7 号保留各自算法与原有验证的贡献，复核后接管维护。2 至 9 号已接入统一正确性框架。后续变更可参照[接入范例](srsran-cupy标准模块接入范例-4号序列与DMRS.md)。原交付与各次受测提交独立留档。
 
 本轮更新公共包、后端、pytest、输入清单和 CI 边界。第 1 节查分工，第 3 节写接口，第 4 节运行测试，第 6、7 节提交和跟进。
 
@@ -58,7 +58,7 @@
 | [2 号 · #4](https://github.com/Triwalt/srsran-cupy/issues/4) | `modulation/` | `tests/modulation/` | 调制解调、扰码、位序和 LLR 量化 |
 | [3 号 · #5](https://github.com/Triwalt/srsran-cupy/issues/5) | `lower_phy/` | `tests/lower_phy/` | 保留 OFDM 向量与独立参考，补齐跨模块端口约定 |
 | [4 号 · #6](https://github.com/Triwalt/srsran-cupy/issues/6) | `sequences/` | `tests/sequences/` | Gold、低 PAPR、DMRS、参考信号映射 |
-| [5 号 · #7](https://github.com/Triwalt/srsran-cupy/issues/7) | `channel_estimation/` | `tests/channel_estimation/` | 信道估计与均衡，先验证 SISO |
+| [5 号 · #7](https://github.com/Triwalt/srsran-cupy/issues/7) | `channel_estimation/` | `tests/channel_estimation/` | 信道估计与均衡，覆盖 SISO、SIMO 及双层方阵与非方阵联调 |
 | [6 号 · 独立 PR 待评审 · #8](https://github.com/Triwalt/srsran-cupy/issues/8) | `channel_coding/ldpc/` | `tests/ldpc/` | LDPC、分段、速率匹配与恢复、无噪声回环 |
 | [7 号 · #9](https://github.com/Triwalt/srsran-cupy/issues/9) | `channel_coding/` 中 LDPC 以外的公共编码 | `tests/channel_coding/` | CRC、Polar、交织、短块、UCI |
 | [8 号 · #10](https://github.com/Triwalt/srsran-cupy/issues/10) | `precoding/` | `tests/precoding/` | 层映射、预编码及码本 |
@@ -275,8 +275,10 @@ markers = [
 
 | 负责人 | 适配工作 | 迁移前后核对依据 |
 |---|---|---|
+| 2 号 | 核对实际调制解调参数、官方文件与两端用例清单，保留 GPU 核与主机实现的逐位对照 | NumPy 1,674 项，CuPy 1,680 项。调制 10 组、解调 12 组，含 68 份数据 |
 | 3 号 | 在 `test_ofdm_vectors.py` 中增加 pytest 可收集的测试函数，调用原 `run_mod()`、`run_dem()` 并断言通过数。独立单测继续执行 | 每个后端分别覆盖 25 组调制和 25 组解调。即使只有两个 pytest 测试项，也要记录 50 组向量的结果 |
 | 4 号 | 沿用 pytest，按公共后端选择对应测试，保留各信道覆盖统计和完整双端验收判定 | 每端 458 组 DMRS、118 组低 PAPR，另核对 Gold、网格等测试。0.2.0 的 Orin 归档为直接执行原函数，NumPy 745 项、CuPy 511 项。此前已补原 pytest 745 + 511，公共版各增加 3 项 |
+| 5 号 | 区分均衡数值对照与不支持配置的拒绝断言，另测估计闭环 | 每端 136 项，含均衡向量 72 项数值、54 项拒绝，另有 8 项功能边界和 2 项估计闭环 |
 | 7 号 | 由 pytest 收集现有 `unittest.TestCase` 方法，接入公共后端选择，核对实际加载的数组库 | 每端原有 9 个测试方法及其内部向量循环均应覆盖，保留 CRC、Polar、短块和 UCI 的判断条件 |
 
 已有 `unittest.TestCase` 可以保留原断言和类结构，详见 [pytest 对 unittest 的支持](https://docs.pytest.org/en/stable/how-to/unittest.html)。仅在 `if __name__ == "__main__"` 中执行的检查要接入可收集的测试或统一验收汇总。

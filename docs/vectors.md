@@ -11,14 +11,16 @@
 
 | 旁表 | 原文件数 | 范围 |
 |---|---:|---|
+| [调制解调](../tests/vectors/modulation.json) | 6 | 两个官方子包共 68 份数据，调制 10 组、解调 12 组，另有两份参数头和两份上游 C++ 测试源 |
 | [OFDM](../tests/vectors/lower_phy.json) | 100 | 上游 `tests/unittests/phy/lower/modulation/` 中的 `ofdm_modulator_test_data.tar.gz`、`ofdm_demodulator_test_data.tar.gz`。各有 25 对输入与输出，沿用公共提交 `9b495c0` |
 | [序列](../tests/vectors/sequences.json) | 585 | 458 个 DMRS 文件、118 个低 PAPR 文件、6 个参数头、2 份提取清单和 1 份 [Gold 依据](../tests/vectors/sequences/gold/README.md)。Gold 的[独立递推](../tests/sequences/test_gold.py)在线生成 60 组期望值 |
+| [信道估计与均衡](../tests/vectors/channel_estimation.json) | 1 | 均衡器归档含 126 组共 504 个数据文件。另核对[来源说明](../tests/vectors/channel_estimation/NOTICE.md)。估计器使用独立闭环测试 |
 | [LDPC](../tests/vectors/ldpc.json) | 279 | srsRAN `ldpc_*_test_input/output*.dat` 共 276 个，覆盖 102 个编码/译码、11 个分段和 25 个速率匹配参数组；另含 3 个官方参数头 |
 | [公共编码](../tests/vectors/channel_coding.json) | 9 | 3 个官方子包、3 个参数头、2 份上游 C++ 测试源和 1 份 [Polar 生成结果](../tests/vectors/channel_coding/polar_release_25_10.json)。短块编码、检测与 UCI 译码分别包含 19、19、160 对输入和输出 |
 | [预编码](../tests/vectors/precoding.json) | 1,001 | 均衡参考 504、PUSCH 解调 280、变换预编码 212，以及 5 份上游头文件和测试源码 |
 | [共享信道处理器](../tests/vectors/channel_processors.json) | 4 | 两份参数头与两个归档，含 183 个数据文件，覆盖 PDSCH 24 例及 PUSCH 27 例 |
 
-统一框架按[模块清单](../tools/modules.json)核验六组共 1,978 个文件和 6 份旁表。9 号的归档内部另由[处理器测试](../tests/channel_processors/test_processor_vectors.py)验证。旁表记录原相对路径、仓库路径、大小和原始 SHA-256。原文中的旧路径保留在原件内，实际导入及目录映射见[序列说明](modules/sequences.md)。LDPC 运行表的来源和重建方式见 [LDPC 说明](modules/ldpc/NOTICE.md)。默认验证同时核对缺失、多余、重复及损坏的文件。
+统一框架按[模块清单](../tools/modules.json)核验八组共 1,985 个原文件和 8 份旁表。5 号旁表只列向量归档，[框架](../tools/registry.py)另行固定同目录下来源说明的长度和 SHA-256，一并计入文件指纹。9 号的归档内部另由[处理器测试](../tests/channel_processors/test_processor_vectors.py)验证。旁表记录原相对路径、仓库路径、大小和原始 SHA-256。原文中的旧路径保留在原件内，实际导入及目录映射见[序列说明](modules/sequences.md)。LDPC 运行表的来源和重建方式见 [LDPC 说明](modules/ldpc/NOTICE.md)。默认验证同时核对缺失、多余、重复及损坏的文件。
 
 ```bash
 python -B tools/run_tests.py --backend numpy --no-bench

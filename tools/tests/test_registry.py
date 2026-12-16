@@ -9,14 +9,15 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-from adapters import channel_processors, precoding
+from adapters import channel_estimation, channel_processors, modulation, precoding
 from ci_summary import publish
 from comparison import compare
 from module_manifest import BACKENDS, coverage, parse
 import orin_ci
 import preflight
 from records import provenance, summary, write_csv
-from registry import MODULES, required_ids
+from pytest_gate import Audit
+from registry import MODULES, PYTEST_ONLY, required_ids
 
 SHA = "a" * 40
 
@@ -95,7 +96,7 @@ def test_pending_and_registered_gate(backend, monkeypatch):
         preflight.check_selection(ROOT, ids[1:], backend)
 
 
-@pytest.mark.parametrize("groups", ["347", "3467", "346789", "23456789"])
+@pytest.mark.parametrize("groups", ["347", "3467", "346789", "3456789", "23456789"])
 def test_summary_matrix(tmp_path, groups):
     names = ["group" + g for g in groups]
     rows = [dict(suite=n, backend=b, total=1, passed=1, ok=True)
@@ -185,3 +186,92 @@ def test_full_evidence_is_not_a_registration(tmp_path):
         publish(data, SHA, ["group3"], tmp_path)
     with pytest.raises(ValueError, match="Malformed"):
         publish(dict(data, skipped=1), SHA, ["group3"], tmp_path)
+
+
+def test_equalizer_cases_are_bound_to_parameters():
+    node = "tests/channel_estimation/test_equalization_vectors.py::test_official_equalizer_vectors[case_def0]"
+    case = (12, 1, 1, 1.2094, 1.0, "MMSE", 0)
+    item = SimpleNamespace(nodeid=node, callspec=SimpleNamespace(params={"case_def": case}))
+    audit = Audit(channel_estimation.PARAMETER)
+    audit.pytest_collection_finish(SimpleNamespace(items=[item]))
+    assert audit.parameters == {node: case}
+    with pytest.raises(ValueError, match="Equalizer parameters"):
+        channel_estimation.check(audit, {})
+
+
+def test_mapper_parameters_and_archives():
+    expected = modulation.expected_parameters()
+    assert len(expected) == 80
+    audit = Audit(modulation.PARAMETER)
+    items = []
+    for node, (index, size, name, qm) in expected.items():
+        scheme = SimpleNamespace(name=name, bits_per_symbol=qm)
+        case = SimpleNamespace(index=index, nsymbols=size, scheme=scheme)
+        items.append(SimpleNamespace(nodeid=node, callspec=SimpleNamespace(params={"case": case})))
+    audit.pytest_collection_finish(SimpleNamespace(items=items))
+    result = {"tests": {}}
+    modulation.check(audit, result)
+    assert result["tests"]["coverage"]["members"] == 68
+    # Preserve all node IDs and the count, but substitute a different official input.
+    nodes = list(expected)
+    audit.parameters[nodes[0]] = audit.parameters[nodes[-1]]
+    with pytest.raises(ValueError, match="Mapper parameters"):
+        modulation.check(audit, result)
+
+
+def test_modulation_registration():
+    spec = MODULES["group2"]
+    assert not spec.operations and not spec.cpp
+    assert "group2" not in PYTEST_ONLY and spec.dependencies == ("group4",)
+    for group in ("group2", "group4", "group5", "group8"):
+        assert "test_modulation_link" in MODULES[group].integration
+    cpu, gpu = (set(required_ids(ROOT, spec, b)) for b in BACKENDS)
+    assert cpu < gpu and len(gpu - cpu) == 6
+    assert all(node.startswith("tests/modulation/test_public.py::test_gpu_kernels_match_host_reference[")
+               for node in gpu - cpu)
+    assert modulation.expected_parameters().keys() <= cpu
+
+
+def test_group5_registration(tmp_path):
+    spec = MODULES["group5"]
+    assert not spec.operations and not spec.cpp
+    assert "group5" not in PYTEST_ONLY
+    assert "test_precoding_equalization" in spec.integration
+    assert "test_precoding_equalization" in MODULES["group8"].integration
+    counts = {name: {b: len(required_ids(ROOT, module, b)) for b in BACKENDS}
+              for name, module in MODULES.items()}
+    assert counts["group2"] == {"numpy": 1674, "cupy": 1680}
+    assert counts["group5"] == {"numpy": 136, "cupy": 136}
+    rows = [dict(suite=name, backend=b, passed=n, total=n, ok=True)
+            for name, pair in counts.items() for b, n in pair.items()]
+    for b in BACKENDS:
+        total = sum(pair[b] for pair in counts.values())
+        rows.append(dict(suite="pytest", backend=b, passed=total, total=total, ok=True))
+    data = dict(sha=SHA, rows=rows, ok=True)
+    assert publish(data, SHA, MODULES, tmp_path, counts=counts)
+    summary = (tmp_path / "summary.md").read_text()
+    for b in BACKENDS:
+        count = counts["group2"][b]
+        assert f"| group2 | {b} | PASS | {count}/{count} |" in summary
+        assert f"| group5 | {b} | PASS | 136/136 |" in summary
+    for group in ("group2", "group5"):
+        with pytest.raises(ValueError, match="Missing"):
+            publish(dict(data, rows=[r for r in rows if r["suite"] != group]), SHA, MODULES, tmp_path)
+
+
+def test_group5_attribution_is_pinned(tmp_path):
+    from registry import inventory
+
+    module = MODULES["group5"]
+    info = inventory(ROOT, module)
+    notice = "tests/vectors/channel_estimation/NOTICE.md"
+    assert notice in info["files"]
+    # A synthetic data inventory must still account for the separately pinned notice.
+    folder = tmp_path / "tests/vectors/channel_estimation"
+    folder.mkdir(parents=True)
+    (folder / "test.dat").write_bytes(b"")
+    row = dict(path="tests/vectors/channel_estimation/test.dat", bytes=0,
+               sha256="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+    folder.with_suffix(".json").write_text(json.dumps({"files": [row]}))
+    with pytest.raises(ValueError, match="Vector inventory mismatch"):
+        inventory(tmp_path, module)

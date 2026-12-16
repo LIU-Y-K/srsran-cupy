@@ -16,7 +16,9 @@ def check_backend(actual, requested, result):
 
 
 class Audit:
-    def __init__(self):
+    def __init__(self, parameter=None):
+        self.parameter = parameter
+        self.parameters = {}
         self.selected = []
         self.deselected = 0
         self.outcomes = {}
@@ -33,6 +35,12 @@ class Audit:
 
     def pytest_collection_finish(self, session):
         self.selected = [i.nodeid for i in session.items]
+        # Generated node IDs can hide changes to the underlying vector parameters.
+        if self.parameter:
+            for item in session.items:
+                spec = getattr(item, "callspec", None)
+                if spec and self.parameter in spec.params:
+                    self.parameters[item.nodeid] = spec.params[self.parameter]
 
     def pytest_collectreport(self, report):
         if not report.passed:
@@ -72,7 +80,7 @@ def require_complete(stats, collected, required):
         raise ValueError("Required pytest cases failed, skipped or incomplete")
 
 
-def session(spec, directory, key, stats, marker):
+def session(spec, directory, key, stats, marker, parameter=None):
     import pytest
     flags = ["-q", "-ra", "-p", "no:cacheprovider", "-m", marker, "tests/" + spec.folder]
     out = directory / (key + "-collection.json")
@@ -82,7 +90,7 @@ def session(spec, directory, key, stats, marker):
     if proc.returncode:
         raise ValueError("pytest collection failed")
     collected = json.loads(out.read_bytes())
-    audit = Audit()
+    audit = Audit(parameter)
     code = pytest.main(flags, plugins=[audit])
     stats.update(audit.summary(), exit_code=int(code))
     from registry import required_ids
@@ -106,8 +114,8 @@ def verify_tests(spec, result, directory):
     result["environment"]["pytest"] = pytest.__version__
     marker = "not gpu" if requested == "numpy" else "not cpu"
     stats = result["tests"] = {}
-    audit = session(spec, directory, requested, stats, marker)
     adapter = importlib.import_module("adapters." + spec.folder)
+    audit = session(spec, directory, requested, stats, marker, getattr(adapter, "PARAMETER", None))
     adapter.check(audit, result)
 
 

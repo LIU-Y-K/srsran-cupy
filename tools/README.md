@@ -7,6 +7,8 @@ SRSRAN_CUPY_BACKEND=numpy python -m pytest -q -ra -m 'not gpu'
 python -B tools/run_tests.py --backend numpy --no-bench
 python -B tools/run_tests.py --check-registry --backend both
 python -B tools/run_tests.py --backend both --no-bench
+python -B tools/run_tests.py --modules group2 --backend both --no-bench
+python -B tools/run_tests.py --modules group5 --backend both --no-bench
 python -B tools/run_tests.py --modules group8 --backend numpy --no-bench
 python -B tools/run_tests.py --modules group9 --backend both --no-bench --check-stages
 SRSRAN_CUPY_BACKEND=cupy python -m pytest -q -ra -m 'not cpu' tests/common tests/integration tools/tests
@@ -24,12 +26,46 @@ SRSRAN_UPSTREAM_ROOT="$UPSTREAM" python -B tools/run_tests.py --modules group3 -
 
 | 模块 | 选中 NumPy / CuPy | 另核对的内部覆盖 | 计时 |
 |---|---|---|---|
+| group2 | 1,674 / 1,680 | 10 组调制及同输入 ci8 重建、12 组软硬解调、48 项异常边界，CuPy 另有 6 项 GPU 核对照 | 暂无 |
 | group3 | 14 / 16 | 调制和解调各 25 组，按原编号、长度及误差判据 | 单端口两档 FFT 共 4 项，A/B 套件单独运行 |
 | group4 | 748 / 514 | 458 DMRS、118 低 PAPR、60 Gold，检查集合及信道计数 | 9 项，PBCH、低 PAPR、Gold |
+| group5 | 136 / 136 | 72 组均衡符号与噪声数值对照、54 组不支持配置的拒绝断言、8 项功能和边界、2 项估计闭环 | 暂无 |
 | group6 | 350 / 350 | Encoder 1020 消息、Segmenter TX/RX 各 11、Rate matcher 75 次输入、Decoder 4400 次及边界 204 次 | 6 项，编码/匹配/译码的单条与批量 |
 | group7 | 10 / 10 | 9 个 unittest 方法中的 458 次循环与输入摘要，另加 1 项公共调用 | 16 项 UCI 编码与译码 |
 | group8 | 53 / 53 | 1,001 份文件，53 组变换、288 组 TPMI 和 576 次秩检查、70 组解调输入、45 组参考 ZF、12 项 2×2 | 暂无 |
 | group9 | 86 / 86 | PDSCH 24、PUSCH 27、两个同向闭环和一个人工跨向闭环 | 暂无 |
+
+2 号的[适配器](adapters/modulation.py)将 80 个实际 `case` 参数与用例 ID 一一对应，按两份官方参数头核对编号、符号数、调制方式和每符号比特数，复核两份归档内 68 个文件的名称和长度。调制符号逐字节比较，ci8 重建最大绝对误差小于 `1e-5`，软比特和两种硬判决均要求零差异。NumPy 路径直接使用 4 号 Gold，来源指纹包含 4 号实现。
+
+[2、4、5、8 号联调](../tests/integration/test_modulation_link.py)由全仓 pytest 另跑。六种调制方式各用两层、每层 257 个符号。4 号输出扰码比特，2 号打包、调制，8 号映射，经过已知对角信道和 5 号 ZF 均衡后，按解层顺序将符号和逐层噪声方差送回 2 号软解调与解扰。核对设备、MSB 位序、LLR 符号和有限范围、恢复的每个比特。这里没有叠加随机噪声，两个增益对应不同均衡后方差，单独核对交织顺序。信道估计由下一组联调覆盖。
+
+5 号的 [适配器](adapters/channel_estimation.py) 从实际 pytest 参数读取 `case_def`，核对官方编号、配置、数值与拒绝用例的分配，以及归档内 504 个文件的名称和长度。定义指纹取自 release_25_10 的 `channel_equalizer_test_data.h`，按 RE 数、层数、接收端口数、噪声方差、缩放、算法、文件编号组成元组，噪声方差和缩放用浮点数。将元组排序后以紧凑 JSON 编码，计算 SHA-256。原均衡测试沿用符号 1/16、噪声 1/64 的误差上限。估计器的两项闭环独立于均衡向量，官方估计器向量待补充。
+
+[5、8 号联调](../tests/integration/test_precoding_equalization.py)由全仓 pytest 执行，含 12 项链路用例和 1 项判据自测，均不计入单组调度。按[接口讨论](https://github.com/Triwalt/srsran-cupy/issues/1#issuecomment-7757545047)区分空间层数 L、发送端口 P 和接收端口 Rx。
+
+| (L, P, Rx) | 均衡算法 | 每端用例数 |
+|---|---|---:|
+| (1,1,1)、(1,1,2)、(1,2,1)、(1,4,2) | ZF、MMSE | 8 |
+| (2,2,2)、(2,4,2)、(2,2,4)、(2,4,4) | ZF | 4 |
+
+8 号完成层映射和复权重预编码。以 `W[L,P]` 的普通转置计算参考端口符号 `Y = W.T @ X`。将实际端口输出送入 `H_ch[Rx,P]`，5 号从接收网格和 DMRS 估计满列秩的 `H_eff = H_ch @ W.T`，均衡后交回 8 号解层映射。双层只支持 ZF。单层两种算法按公共接口的单位增益符号核验。
+
+分别检查整网格和乱序非连续 RE，核对设备、类型、轴序、逐层符号和解映射后的码字。无加性噪声，配置噪声下限 0.125，按等效矩阵伪逆的各行模平方和独立核验输出噪声方差。方差相对误差上限保持 `1e-6`。层序、码字重排和选取的 RE 与整网格对应值必须逐点相等。
+
+**无噪声符号误差判据**　以下约定仅用于上表的满列秩、单位增益链路。先精确核对发送层 X、预编码和接收值 R = HX，H 为真实等效信道。估计值 Ĥ 原样进入均衡。独立参考在链路完成后按层、按 RE 用 NumPy complex128 计算，所有拓扑使用同一规则。
+
+1. 估计误差 ΔH = Ĥ − H 的每个复系数绝对值不超过 `4 × eps32`，并检查 Ĥ 满列秩。令 A 为 Ĥ 的伪逆。参考解 S = AR，传播项 D = −A ΔH X。由 AĤ = I 得 S − X = D，计算时另验这一恒等式。
+2. 同一估计信道下，均衡输出与 S 的绝对差不得超过 B。取 `u = eps / 2`，按浮点最近舍入估算，`B = a + u32 × (|S| + a)`。第一项为双精度计算余量，第二项为 complex64 输出实、虚分量各舍入一次后的复数误差上界。
+3. 对发送值 X 的绝对误差还须满足 `|输出 − X| ≤ |D| + B`。即使误差幅度在此范围内，同一输入下的求解误差超限仍会失败。整网格和乱序 RE 都使用各自对应的预算。
+
+双精度余量采用小矩阵的一阶估算，`a = 2 γₙ κ₂(Ĥ)² max(1, ‖X‖₂)`，其中 `γₙ = n u64 / (1 − n u64)`。按一次复数乘加至多 8 次实数运算，为接收端与层方向的短内积及两层解析求解预留 `n = 8 (Rx + L + 2)`。正规方程的条件数为 κ₂(Ĥ)²，因子 2 为求解和独立参考各留一份余量。这是小规模双精度计算的工程预算，不作为任意信道或求解器的理论保证。
+
+原 `rtol=0, atol=1e-6` 保留为对发送符号的诊断统计。以下命令显示各场景的峰值和旧线超限数量。该诊断不改变成员原始向量、信道估计和噪声方差的判据。
+
+```bash
+SRSRAN_CUPY_BACKEND=numpy python -B -m pytest -q -s tests/integration/test_precoding_equalization.py
+SRSRAN_CUPY_BACKEND=cupy python -B -m pytest -q -s tests/integration/test_precoding_equalization.py
+```
 
 9 号注册首验与 Orin 专项都要执行 `--check-stages`。每端由原始 `verify.py` 落盘并重读 2,939 个官方阶段数组及三个闭环，逐一核对形状、类型、字节与文件哈希。日常回归仍跑 86 项并标 `not_run`，不能用过去的首验替代本次重读。8 号所用 ZF 是组内参考，9 号只有部分调用使用其他公共模块。真实跨组结论只覆盖实际直接调用的接口。
 
@@ -72,5 +108,4 @@ python tools/vectors/channel_coding/generate_polar_reference.py "$UPSTREAM"
 
 ### 后续交付检查
 
-- **2 号**　比对公共 Gold、加扰解扰、MSB 优先的 `uint8` 硬比特和软判决。固定种子核实正 LLR 倾向 0、零值、有限区间、固定比特、短块占位符及 LDPC filler 254。量化、舍入和饱和由相关负责人对齐，重复映射和 HARQ 分别验边界。
-- **5 号**　保持全部均衡配置的编号与原参考。明确每个配置的输出或不支持时的接口契约，禁止跳过或静默忽略。验证信道估计 `[Rx,L,S,K]` 和选取 RE 后的轴序。由 8 号 `[L,RE]` 和非对角复权重 `[L,P]` 经无共轭转置得到 `[P,RE]`，接入真实 2×2 均衡，逐项核对符号、噪声和设备。单独记录 9 号实际支持的层数及调用路径。
+- **2、6、7、9 号**　继续核实速率恢复的 LLR 量化、舍入和饱和约定，另验重复映射和 HARQ。联调只向调制器传递 0/1，短块占位符和 LDPC filler 的处理由各链路另验。

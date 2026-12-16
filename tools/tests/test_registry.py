@@ -92,6 +92,10 @@ def test_pending_and_registered_gate(backend, monkeypatch):
         preflight.check_selection(ROOT, ids, backend)
     ids.append("tests/modulation/test_public.py::test_public")
     preflight.check_selection(ROOT, ids, backend)
+    with pytest.raises(ValueError, match="Undeclared"):
+        preflight.check_selection(ROOT, [*ids, "tests/unregistered/extra_test.py::test_new"], backend)
+    ids.append("tests/lower_phy/test_new.py::test_addition")
+    preflight.check_selection(ROOT, ids, backend)
     with pytest.raises(ValueError, match="coverage"):
         preflight.check_selection(ROOT, ids[1:], backend)
 

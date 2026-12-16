@@ -1,11 +1,13 @@
 """Bind the runner to the reviewed manifest and vector bytes."""
 from pathlib import Path
 
-from module_manifest import coverage, decode, parse
+from module_manifest import MANIFEST_LIMIT, coverage, decode, module_id, parse
 from records import fingerprint
 
 TOOLS = Path(__file__).resolve().parent
-MODULES, PYTEST_ONLY = parse((TOOLS / "modules.json").read_bytes())
+MANIFEST = (TOOLS / "modules.json").read_bytes()
+MODULES, PYTEST_ONLY = parse(MANIFEST)
+VERSION = decode(MANIFEST, MANIFEST_LIMIT)["version"]
 
 
 # These attribution files are shipped beside, but not listed in, the upstream data inventory.
@@ -19,6 +21,21 @@ def required_ids(root, spec, backend):
     if path.is_symlink():
         raise ValueError("Linked coverage file")
     return coverage(path.read_bytes(), spec.folder)
+
+
+def review_selection(root, spec, backend, ids):
+    """Validate the independent collection before running any module tests."""
+    core = set(required_ids(root, spec, backend))
+    actual = set(ids)
+    missing = core - actual
+    if missing:
+        raise ValueError(f"{spec.folder}/{backend}: missing core coverage: {sorted(missing)[:3]}")
+    if len(actual) != len(ids) or not all(module_id(node, spec.folder) for node in ids):
+        raise ValueError(f"{spec.folder}/{backend}: duplicate or foreign test ID")
+    added = sorted(actual - core)
+    if VERSION == 1 and added:
+        raise ValueError("Version 1 requires exact coverage")
+    return core, added
 
 
 def inventory(root, spec):

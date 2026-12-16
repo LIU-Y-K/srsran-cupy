@@ -16,7 +16,8 @@ def check_backend(actual, requested, result):
 
 
 class Audit:
-    def __init__(self, parameter=None):
+    def __init__(self, parameter=None, core=None):
+        self.core = core
         self.parameter = parameter
         self.parameters = {}
         self.selected = []
@@ -38,6 +39,8 @@ class Audit:
         # Generated node IDs can hide changes to the underlying vector parameters.
         if self.parameter:
             for item in session.items:
+                if self.core is not None and item.nodeid not in self.core:
+                    continue
                 spec = getattr(item, "callspec", None)
                 if spec and self.parameter in spec.params:
                     self.parameters[item.nodeid] = spec.params[self.parameter]
@@ -45,6 +48,12 @@ class Audit:
     def pytest_collectreport(self, report):
         if not report.passed:
             self.problems.append([report.nodeid, "collection", str(report.longrepr)])
+
+    def pytest_runtest_logstart(self, nodeid):
+        # Several subTest reports share one parent start. A second start after
+        # the parent's outcome means pytest ran that item more than once.
+        if nodeid in self.outcomes:
+            self.problems.append([nodeid, "duplicate", "Test started more than once"])
 
     def pytest_runtest_logreport(self, report):
         outcome = report.outcome
@@ -57,7 +66,7 @@ class Audit:
         elif report.when != "call":
             return
         self.outcomes[report.nodeid] = outcome
-        if report.when == "call":
+        if report.when == "call" and (self.core is None or report.nodeid in self.core):
             # pytest 9 subTest reports share the parent node's cumulative properties.
             self._properties[report.nodeid] = list(report.user_properties)
             self.stdout.append(report.capstdout)
@@ -65,7 +74,8 @@ class Audit:
     def summary(self):
         counts = Counter(self.outcomes.values())
         return dict(unit="pytest", total=len(self.selected), collected=len(self.selected)+self.deselected,
-                    deselected=self.deselected, selected=self.selected, problems=self.problems,
+                    deselected=self.deselected, selected=self.selected, executed_ids=list(self.outcomes),
+                    problems=self.problems,
                     **{k: counts[k] for k in ("passed", "failed", "errors", "skipped", "xfailed", "xpassed")})
 
 
@@ -73,8 +83,10 @@ def require_complete(stats, collected, required):
     ids = stats["selected"]
     if not ids or len(ids) != len(set(ids)) or ids != collected:
         raise ValueError("Empty, duplicate or inconsistent pytest selection")
-    if sorted(ids) != required:
-        raise ValueError("Selected tests differ from reviewed inventory")
+    if not set(required) <= set(ids):
+        raise ValueError("Missing reviewed test IDs")
+    if stats.get("executed_ids") != collected:
+        raise ValueError("Execution differs from independent collection")
     if (stats["problems"] or stats["passed"] != len(ids) or stats["exit_code"]
             or any(stats.get(k) for k in ("failed", "errors", "skipped", "xfailed", "xpassed"))):
         raise ValueError("Required pytest cases failed, skipped or incomplete")
@@ -90,11 +102,16 @@ def session(spec, directory, key, stats, marker, parameter=None):
     if proc.returncode:
         raise ValueError("pytest collection failed")
     collected = json.loads(out.read_bytes())
-    audit = Audit(parameter)
+    from registry import review_selection
+    core, added = review_selection(Path.cwd(), spec, key, collected)
+    stats.update(core=len(core), added=added)
+    audit = Audit(parameter, core)
     code = pytest.main(flags, plugins=[audit])
     stats.update(audit.summary(), exit_code=int(code))
-    from registry import required_ids
-    require_complete(stats, collected, required_ids(Path.cwd(), spec, key))
+    require_complete(stats, collected, core)
+    # Keep the full selection in stats. Only original cases may satisfy adapter
+    # claims about fixed vector definitions, loop inputs and captured output.
+    audit.selected = [node for node in audit.selected if node in core]
     return audit
 
 
@@ -116,6 +133,7 @@ def verify_tests(spec, result, directory):
     stats = result["tests"] = {}
     adapter = importlib.import_module("adapters." + spec.folder)
     audit = session(spec, directory, requested, stats, marker, getattr(adapter, "PARAMETER", None))
+    check_backend(backend.xp, requested, result)
     adapter.check(audit, result)
 
 

@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "registered": {
     "group2": {
       "folder": "modulation", "package": "modulation", "vectors": ["modulation"],

@@ -3,7 +3,7 @@
 [![CPU CI](https://github.com/Triwalt/srsran-cupy/actions/workflows/ci-cpu.yml/badge.svg?branch=main)](https://github.com/Triwalt/srsran-cupy/actions/workflows/ci-cpu.yml)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 
-课程实践以 CuPy 转写为基础目标，选取 [srsRAN Project](https://github.com/srsran/srsRAN_Project) release_25_10 的部分 NR 物理层算法。团队另做 NumPy 参考、可选 C++ 对照、同机延迟与工程集成。统一框架按[模块清单](tools/modules.json)调度。全仓 pytest 另含公共测试、跨模块联调与框架自测。
+课程实践以 CuPy 转写为基础目标，选取 [srsRAN Project](https://github.com/srsran/srsRAN_Project) release_25_10 的部分 NR 物理层算法。团队另做 NumPy 参考、可选 C++ 对照、同机延迟与工程集成。统一框架按[模块清单](tools/modules.json)调度。注册目录按后端[自动纳入新增测试](tools/README.md#核心覆盖与新增测试)，保留全部已评审核心。全仓 pytest 另含公共测试、跨模块联调与框架自测。
 
 ## 在干净检出运行
 

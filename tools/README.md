@@ -22,9 +22,17 @@ SRSRAN_UPSTREAM_ROOT="$UPSTREAM" python -B tools/run_tests.py --modules group3 -
 
 - 首看 `artifacts/<运行号>/report.md` 的总判定和 `summary.csv`。退出码 0 表示所选检查通过，1 表示有失败，2 表示参数错误。显式请求 CuPy 先验证 GPU 数组平方与回读，检查公共后端和模块实际导入路径。保留失败输出并继续其他模块。
 - 打开 `groupN/groupN-verification.log`、收集清单和各端 JSON。单端无 C++ 的详情位于 `results.json`，多端或带 C++ 时该文件为对照摘要，详情为 `numpy.json`、`cupy.json`、`cpp.json`。`framework.json` 保存框架文件指纹。各端记录运行选项、设备、Git 提交、源码、公共依赖、向量和实际输入指纹。
-- [选择规则](pytest_gate.py)先独立收集，再在 worker 内运行 pytest。与 `coverage/<目录>-<后端>.json` 逐项复核，按模块核对循环体内执行的数据。空收集、实际设备不符、用例丢失或重复、失败、跳过、预期失败均不能通过。`-m "not gpu"` 与 `-m "not cpu"` 互补，公用项参与两端。禁用外部插件自动加载。
+- [选择规则](pytest_gate.py)先独立收集，再在 worker 内运行 pytest。按 `coverage/<目录>-<后端>.json` 逐项核对核心用例，按模块核对循环体内执行的数据。空收集、实际设备不符、用例丢失或重复、失败、跳过、预期失败均不能通过。`-m "not gpu"` 与 `-m "not cpu"` 互补，公用项参与两端。禁用外部插件自动加载。
 
-| 模块 | 选中 NumPy / CuPy | 另核对的内部覆盖 | 计时 |
+### 核心覆盖与新增测试
+
+版本 2 按模块、后端分别维护已评审的最低覆盖。已注册目录里新增的 pytest 用例按原标记自动参加对应后端的收集、执行与计数。新增用例的失败、跳过、预期失败或意外通过均使任务失败。删除、改名或换掉核心 ID，即使总数增加也会失败。新增项在评审加入核心清单后才受持续保留约束。未注册目录仍需按下文显式接入。
+
+每端全仓和模块分开收集。模块在执行前冻结本次完整 ID 列表，逐项比较实际选中与执行的 ID 和顺序。完整 CI 还将每组 ID 与全仓预收集中的对应目录逐项比较。只有核心用例的参数、属性和标准输出可用于适配器的原始向量及内部循环验收。所有用例都进入通过数和总数。
+
+模块 JSON 的 `tests.core` 是核心数量，`tests.added` 列出新增 ID，`tests.selected` 与 `tests.executed_ids` 分别记录选中与实际执行 ID。CSV 和 Markdown 报告列明新增数量，Orin 公开摘要只发布计数。下表列核心数。以 #22 为例，2 号两端新增 4 项非法配置、3 项全长扰码、1 项 LLR 舍入，CuPy 另增 3 项缓冲区复用。实际选中 1,682 / 1,691。
+
+| 模块 | 核心 NumPy / CuPy | 另核对的内部覆盖 | 计时 |
 |---|---|---|---|
 | group2 | 1,674 / 1,680 | 10 组调制及同输入 ci8 重建、12 组软硬解调、48 项异常边界，CuPy 另有 6 项 GPU 核对照 | 暂无 |
 | group3 | 14 / 16 | 调制和解调各 25 组，按原编号、长度及误差判据 | 单端口两档 FFT 共 4 项，A/B 套件单独运行 |
@@ -100,9 +108,9 @@ python tools/vectors/channel_coding/generate_polar_reference.py "$UPSTREAM"
 
 ### 接入步骤
 
-1. 按[交付规范](../docs/srsran-cupy项目结构与交付规范-v0.7.md)提交模块代码、原始测试和依据。`modules.json` 版本 1 只接受 `group2` 至 `group9`。代码先到时，在 `pytest_only` 写入键和 `{"folder":"modulation","package":"modulation"}` 这样的路径信息。仅在目录实际交付时声明。全仓每端必须有选中项且零跳过。待注册模块单列，不能通过 `--modules` 调度或计入框架通过。
+1. 按[交付规范](../docs/srsran-cupy项目结构与交付规范-v0.7.md)提交模块代码、原始测试和依据。`modules.json` 版本 2 只接受 `group2` 至 `group9`。代码先到时，在 `pytest_only` 写入键和 `{"folder":"modulation","package":"modulation"}` 这样的路径信息。仅在目录实际交付时声明。全仓每端必须有选中项且零跳过。待注册模块单列，不能通过 `--modules` 调度或计入框架通过。
 2. 正式接入时移入 `registered`。`package` 相对 `srsran_cupy`，末段为 `folder`。`entries` 是从包导出的可调用对象，`dependencies` 记录直接使用的已注册公共模块，`integration` 对应 `tests/integration/<名称>.py`。模块文档 `docs/modules/<folder>.md` 说明轴序、位序、dtype、实际设备、缓存生命周期、同步与传输边界。调度器不替成员改算法、转换错误输出或放宽原断言。
-3. `vectors` 指向 `tests/vectors/` 下互不重叠的目录。核对旁表、测试文件和数据来源，再分别在两个全新进程按原标记收集 `tests/<folder>/`。先检查原始 node ID 无重复，按字典序将 JSON 数组提交到 `tools/coverage/<folder>-{numpy,cupy}.json`。变更必须审查新增和消失的每项。`tools/adapters/<folder>.py` 的 `check(audit, result)` 复核实际运行的内部循环、参数与输入，并记录到 `tests.coverage`。
+3. `vectors` 指向 `tests/vectors/` 下互不重叠的目录。核对旁表、测试文件和数据来源，再分别在两个全新进程按原标记收集 `tests/<folder>/`。先检查原始 node ID 无重复，按字典序将 JSON 数组提交到 `tools/coverage/<folder>-{numpy,cupy}.json`。首次注册审查全部 ID。后续增加核心用例须同步复核适配器，不得用本轮输出覆盖清单或移除原核心。`tools/adapters/<folder>.py` 的 `check(audit, result)` 复核实际运行的内部循环、参数与输入，并记录到 `tests.coverage`。
 4. `operations` 为独立性能操作数，0 表示尚无统一计时。非零需提供 `bench/<folder>/cases.py` 的 `workloads(xp)`。仅具备同输入、同工作量、同计时边界和输出验证的原生入口才能设 `cpp=true`，同时维护 `cpp_runner.SOURCES` 与 `cpp/<group>/main.cpp`。`unavailable` 表示尚无能力，`not_requested` 表示未要求，`not_configured` 表示缺少外部路径。仅配对成功的实测生成比值。
 5. 提交前运行预检、框架自测 `python -B -m pytest -q tools/tests`、全仓与单组双端命令。CPU CI 先验静态清单和 CPU 收集，Orin 先验双端收集。框架只调度正式注册项。新增模块无需修改工作流，已注册模块不得移除或降级。按版本分开记录全仓、模块、联调、自动回归、专项、性能和 C++ 的实际状态。
 

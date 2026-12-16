@@ -9,9 +9,12 @@ from srsran_cupy.modulation import (
     DemodulationMapper,
     Descrambler,
     GoldSequenceGenerator,
+    GoldSequenceSpec,
     ModulationMapper,
     ModulationScheme,
     Scrambler,
+    hard_decision,
+    quantize_llr,
 )
 from srsran_cupy.sequences import gold_bits
 
@@ -66,3 +69,59 @@ def test_gpu_kernels_match_host_reference(scheme: ModulationScheme) -> None:
     gpu = to_host(mapper.demodulate_soft(xp.asarray(symbols), xp.asarray(noise), scheme))
     host = mapper._demodulate_soft_host(symbols, noise, scheme)
     assert int(np.count_nonzero(gpu != host)) == 0
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [("bits_per_thread", 64), ("bits_per_thread", 16), ("register_bits", 32), ("max_jump_pow2", 0)],
+)
+def test_gold_generator_rejects_specs_the_kernels_cannot_honour(field: str, value: int) -> None:
+    with pytest.raises(ValueError, match=field):
+        GoldSequenceGenerator(GoldSequenceSpec(**{field: value}))
+
+
+def _scrambler_case(length: int):
+    rng = np.random.default_rng(length)
+    bits = xp.asarray(rng.integers(0, 2, length, dtype=np.uint8))
+    soft = xp.asarray(rng.integers(-120, 121, length).astype(np.int8))
+    expected = to_host(gold_bits(1, length, 0))
+    soft_expected = np.where(expected != 0, -to_host(soft), to_host(soft)).astype(np.int8)
+    return bits, soft, expected, to_host(bits) ^ expected, soft_expected
+
+
+@pytest.mark.parametrize("length", [8192, 8193, 10003])
+def test_scrambler_paths_cover_full_length(length: int) -> None:
+    bits, soft, expected, bits_expected, soft_expected = _scrambler_case(length)
+    generator = GoldSequenceGenerator()
+    assert np.array_equal(to_host(generator.generate_bits(1, length)), expected)
+    assert np.array_equal(to_host(Scrambler(generator).scramble_bits(bits, c_init=1)), bits_expected)
+    assert np.array_equal(to_host(Descrambler(generator).descramble_soft(soft, c_init=1)), soft_expected)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("length", [8192, 8193, 10003])
+def test_gpu_scrambler_paths_overwrite_reused_buffers(length: int) -> None:
+    import cupy
+
+    bits, soft, expected, bits_expected, soft_expected = _scrambler_case(length)
+    generator = GoldSequenceGenerator()
+    paths = (
+        (lambda: generator.generate_bits(1, length), expected, cupy.uint8),
+        (lambda: Scrambler(generator).scramble_bits(bits, c_init=1), bits_expected, cupy.uint8),
+        (lambda: Descrambler(generator).descramble_soft(soft, c_init=1), soft_expected, cupy.int8),
+    )
+    pool = cupy.cuda.MemoryPool()
+    with cupy.cuda.using_allocator(pool.malloc):
+        for run, want, dtype in paths:
+            stale = cupy.full(length, 42, dtype=dtype)
+            del stale
+            assert np.array_equal(to_host(run()), want)
+
+
+def test_llr_quantization_rounds_half_to_even_pending_issue1_q3() -> None:
+    llrs = quantize_llr(xp.asarray(np.array([-0.1, 0.1], dtype=np.float32)), 24.0)
+    assert to_host(llrs).tolist() == [0, 0]
+    symbol = xp.asarray(np.array([0.03535534], dtype=np.complex64))
+    soft = DemodulationMapper().demodulate_soft(symbol, xp.ones(1, dtype=xp.float32), ModulationScheme.BPSK)
+    assert to_host(soft).tolist() == [0]
+    assert to_host(hard_decision(soft).bits).tolist() == [1]

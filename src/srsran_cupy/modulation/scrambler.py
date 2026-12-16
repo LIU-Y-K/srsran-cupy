@@ -163,6 +163,12 @@ class GoldCudaKernels:
 
 class GoldSequenceGenerator:
     def __init__(self, spec: GoldSequenceSpec = GoldSequenceSpec()) -> None:
+        if spec.bits_per_thread != 32:
+            raise ValueError(f"bits_per_thread must be 32 to match the CUDA kernels, got {spec.bits_per_thread}")
+        if spec.register_bits != 31:
+            raise ValueError(f"register_bits must be 31 for the TS 38.211 Gold sequence, got {spec.register_bits}")
+        if not 1 <= spec.max_jump_pow2 <= 63:
+            raise ValueError(f"max_jump_pow2 must be in [1, 63], got {spec.max_jump_pow2}")
         self._spec = spec
         self._block_size = 256
         self._x1_tables = None

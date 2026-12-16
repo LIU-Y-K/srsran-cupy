@@ -173,19 +173,32 @@ jobs:
           python -I -B - <<'PY'
           import os, re, subprocess, sys
 
-          SKIP_FILES = {
-              "AGENTS.md",
-              "CONTRIBUTING.md",
-              ".github/copilot-instructions.md",
-              ".github/workflows/pr-hygiene.yml",
-              "docs/ci-self-hosted-setup.md",
-          }
+          # Start at the local file URI scheme, not the third slash. Keep web
+          # URLs and relative paths out of the Unix home-directory check.
+          local_path = re.compile(
+              r"(?<![\w./-])(?:-[IL]|(?i:file://(?:localhost)?))?"
+              r"/(?:home|Users)/(?:[\w.$ -]|%[0-9a-fA-F]{2})+/"
+              r"|(?i:\b[a-z]:[\\/]+(?:Users|Project)[\\/]+)"
+          )
+          for example in ("/home/" + "user-2/data", "/Users/" + "测试 用户/data",
+                          "file:///home/" + "user-2/data", "file:///Users/" + "test%20user/data",
+                          "FILE://localhost/Users/" + "test/data",
+                          "CXXFLAGS=-I" + "/Users/" + "guest/include", "g++ -L" + "/Users/" + "guest/lib",
+                          "cc -I" + "/home/" + "guest/include", "-L" + "/home/" + "guest/lib",
+                          "C:" + r"\Users\test\data", "D:" + r"\\Project\\repo", "e:" + "/users/test"):
+              if not local_path.search(example):
+                  sys.exit("Local path check missed a private path fixture")
+          for example in ("/home/...", "src/home/test/file", "https://example.org/Users/test/file",
+                          "-Iinclude", "-Isrc/home/guest/include", "https://example.org/-I/home/guest/lib",
+                          "project/data", "C:Users/test", "C:/Projects/test"):
+              if local_path.search(example):
+                  sys.exit("Local path check rejected a non-private path fixture")
 
           PATTERNS = [
               ("GitHub token", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
               ("Private key header", re.compile(r"-----BEGIN (?:OPENSSH |RSA |EC |DSA )?PRIVATE KEY-----")),
               ("AWS access key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
-              ("Personal local path", re.compile(r"/home/ccguest/|/Users/[A-Za-z0-9._-]+/|[A-Za-z]:\\\\(?:Users|Project)\\\\")),
+              ("Personal local path", local_path),
               ("Lab internal IP", re.compile(r"\b172\.(?:18|26)\.\d{1,3}\.\d{1,3}\b")),
           ]
 
@@ -199,12 +212,17 @@ jobs:
                   text=True, errors="replace",
               )
               cur_file = ""
+              in_hunk = False
               findings = []
               for line in diff.splitlines():
-                  if line.startswith("+++ b/"):
+                  if line.startswith("diff --git "):
+                      in_hunk = False
+                      cur_file = "(quoted path)"
+                  elif line.startswith("@@ "):
+                      in_hunk = True
+                  elif not in_hunk and line.startswith("+++ b/"):
                       cur_file = line[6:]
-                      continue
-                  if not line.startswith("+") or line.startswith("+++") or cur_file in SKIP_FILES:
+                  if not in_hunk or not line.startswith("+"):
                       continue
                   content = line[1:]
                   for label, pat in PATTERNS:
@@ -217,7 +235,7 @@ jobs:
                   if not raw:
                       continue
                   rel = raw.decode("utf-8")
-                  if rel in SKIP_FILES or rel.endswith((".dat", ".tar.gz", ".zip")):
+                  if rel.endswith((".dat", ".tar.gz", ".zip")):
                       continue
                   try:
                       text = open(rel, "r", encoding="utf-8").read()

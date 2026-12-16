@@ -1,5 +1,5 @@
 # Code Owners — 模块自治与跨模块审阅路由
-# 后续 2、4、5、6、7、8 号模块负责人在 GitHub 加入协作后，按对应路径补充认领即可。
+# 4、7 号待确认有写权限的负责人；公共编码通用规则放在 LDPC 子包规则之前。
 
 # 公共基础设施、CI、RFC 与项目文档（核心维护者共管）
 /AGENTS.md                               @Triwalt @Leinno2
@@ -31,10 +31,40 @@
 /docs/modules/channel_processors.md      @zhangzw0170 @Triwalt
 /rfcs/0004-channel-processors.md         @zhangzw0170 @Triwalt
 
-# 待认领模块（PR #13 及后续模块接入后由原作者补充 GitHub 账号）
-# /src/srsran_cupy/modulation/           @<group2>
-# /src/srsran_cupy/sequences/            @<group4>
-# /src/srsran_cupy/channel_estimation/   @<group5>
-# /src/srsran_cupy/channel_coding/ldpc/  @<group6>
-# /src/srsran_cupy/channel_coding/       @<group7>
-# /src/srsran_cupy/precoding/            @<group8>
+# GitHub 要求 CODEOWNERS 有写权限。模块作者先列在注释，自动审阅由维护者代管。
+# 获得写权限后再将对应作者加入下方各条规则；最后匹配的规则生效。
+
+# Group 2: @skyswordx（#4）
+/src/srsran_cupy/modulation/              @Leinno2 @Triwalt
+/tests/modulation/                        @Leinno2 @Triwalt
+/tests/vectors/modulation/                @Leinno2 @Triwalt
+/tests/vectors/modulation.json            @Leinno2 @Triwalt
+/docs/modules/modulation.md               @Leinno2 @Triwalt
+
+# Group 5: @LIU-Y-K（#7）
+/src/srsran_cupy/channel_estimation/      @Leinno2 @Triwalt
+/tests/channel_estimation/                @Leinno2 @Triwalt
+/tests/vectors/channel_estimation/        @Leinno2 @Triwalt
+/tests/vectors/channel_estimation.json    @Leinno2 @Triwalt
+/docs/modules/channel_estimation.md       @Leinno2 @Triwalt
+
+# Group 6: @V-1yx（#8）。子包的规则须放在公共编码规则之后。
+/src/srsran_cupy/channel_coding/ldpc/     @Leinno2 @Triwalt
+/tests/ldpc/                              @Leinno2 @Triwalt
+/tests/vectors/ldpc/                      @Leinno2 @Triwalt
+/tests/vectors/ldpc.json                  @Leinno2 @Triwalt
+/docs/modules/ldpc.md                     @Leinno2 @Triwalt
+/docs/modules/ldpc/                       @Leinno2 @Triwalt
+/bench/ldpc/                              @Leinno2 @Triwalt
+/tools/vectors/ldpc/                      @Leinno2 @Triwalt
+/tools/adapters/ldpc.py                   @Leinno2 @Triwalt
+/tools/coverage/ldpc-*.json               @Leinno2 @Triwalt
+
+# Group 8: @liaoxianda（#10）
+/src/srsran_cupy/precoding/               @Leinno2 @Triwalt
+/tests/precoding/                         @Leinno2 @Triwalt
+/tests/vectors/precoding/                 @Leinno2 @Triwalt
+/tests/vectors/precoding.json             @Leinno2 @Triwalt
+/docs/modules/precoding.md                @Leinno2 @Triwalt
+/tools/adapters/precoding.py              @Leinno2 @Triwalt
+/tools/coverage/precoding-*.json          @Leinno2 @Triwalt

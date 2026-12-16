@@ -5,7 +5,7 @@ import pytest
 
 from srsran_cupy import channel_estimation, modulation, precoding, sequences
 from srsran_cupy.channel_coding import ldpc
-from srsran_cupy.channel_processors import _coding, dl
+from srsran_cupy.channel_processors import _coding, dl, modem
 from srsran_cupy.channel_processors._coding import _public_ldpc
 from srsran_cupy.common.backend import xp
 
@@ -81,3 +81,13 @@ def test_recovery_checks_absolute_sum_before_combining(observations, ordered):
     llr[197] = observations[2]
     reason = _public_ldpc.recovery_restriction(llr, meta)
     assert (reason is not None) == ordered
+
+
+def test_qpsk_midpoints_and_erasure():
+    # 令 2√2 / variance = 1/5，缩放后正负半整数都应远离零舍入。
+    symbols = xp.asarray([.5-.5j, 2.5-2.5j, 1-1j], dtype=xp.complex64)
+    variance = xp.asarray([2**.5 * 10, 2**.5 * 10, xp.inf], dtype=xp.float32)
+    physical, quantized = modem.public_soft_demodulate(symbols, variance, "QPSK")
+    scaled = physical * xp.float32(5)
+    xp.testing.assert_array_equal(scaled, xp.asarray([.5, -.5, 2.5, -2.5, 0, 0]))
+    xp.testing.assert_array_equal(quantized, xp.asarray([1, -1, 3, -3, 0, 0]))

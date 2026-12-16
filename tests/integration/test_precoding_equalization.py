@@ -7,6 +7,8 @@ import pytest
 from srsran_cupy import channel_estimation as ce, precoding
 from srsran_cupy.common.backend import to_host, xp
 
+DMRS_SYMBOLS = (2, 11)
+
 
 def check_array(array, shape, dtype):
     assert isinstance(array, xp.ndarray)
@@ -35,7 +37,7 @@ def run_link(n_layers, n_ports, n_rx, algorithm):
     """Keep every inter-module array on the requested backend."""
     assert ce.is_supported(algorithm, n_rx, n_layers)
     assert ce.is_supported("MMSE", n_rx, n_layers) == (n_layers == 1)
-    cfg = ce.ChannelEstimatorConfig(rb_count=2, dmrs_symbols=(2, 11), noise_floor=0.125)
+    cfg = ce.ChannelEstimatorConfig(rb_count=2, dmrs_symbols=DMRS_SYMBOLS, noise_floor=0.125)
     symbols, carriers = 14, 24
     size = symbols * carriers
     index = xp.arange(n_layers * size, dtype=xp.int32)
@@ -87,30 +89,85 @@ def run_link(n_layers, n_ports, n_rx, algorithm):
                            selected_noise=selected_noise, selected_word=selected_word)
 
 
+def quantized(values):
+    """Independently round the real and imaginary float32 components to cbf16."""
+    def component(a):
+        a = a.astype(np.float32).astype(np.float64)
+        _, exponent = np.frexp(a)
+        step = np.ldexp(1.0, np.maximum(exponent - 8, -133))
+        return np.rint(a / step) * step
+
+    rounded = component(values.real) + 1j * component(values.imag)
+    # Cross-check the public converter after the real receiver ran. Do not
+    # feed the host reconstruction or any corrected data to the detector.
+    np.testing.assert_array_equal(to_host(ce.apply_cbf16(xp.asarray(values))), rounded)
+    return rounded
+
+
+def solve_reference(channel, received):
+    """Full column rank, RE first, unit gain, equal port variances of 1/8."""
+    channel = np.asarray(channel, dtype=np.complex128)
+    received = np.asarray(received, dtype=np.complex128)
+    if not (np.isfinite(channel).all() and np.isfinite(received).all()):
+        raise ValueError("nonfinite reference input")
+    rx, layers = channel.shape[-2:]
+    cutoff = max(rx, layers) * np.finfo(np.float64).eps
+    singular = np.linalg.svd(channel, compute_uv=False)
+    if rx < layers or np.any(singular[..., -1] <= cutoff * singular[..., 0]):
+        raise ValueError("rank deficient reference input")
+    inverse = np.linalg.pinv(channel, rcond=cutoff)
+    symbols = (inverse @ received[..., None])[..., 0]
+    # A constant channel gives one variance per layer, shared by its REs.
+    variance = 0.125 * np.sum(np.abs(inverse) ** 2, axis=-1)
+    return SimpleNamespace(symbols=symbols, variance=np.broadcast_to(variance, symbols.shape),
+                           inverse=inverse, condition=singular[..., 0] / singular[..., -1])
+
+
+def references(effective, estimated, received):
+    """Compare at fixed y before separating the two input rounding effects."""
+    ideal = solve_reference(effective, received)
+    estimate = solve_reference(estimated, received)
+    hq, yq = quantized(estimated), quantized(received)
+    rounded = solve_reference(hq, yq)
+    return SimpleNamespace(ideal=ideal, estimate=estimate, rounded=rounded, hq=hq, yq=yq,
+                           propagation=estimate.symbols - ideal.symbols,
+                           quantization=rounded.symbols - estimate.symbols)
+
+
+def check_equalizer(symbols, variances, reference):
+    assert symbols.shape == variances.shape == reference.symbols.shape == reference.variance.shape
+    np.testing.assert_allclose(symbols, reference.symbols, atol=1e-6, rtol=0, err_msg="same-input solve")
+    np.testing.assert_allclose(variances, reference.variance, atol=0, rtol=1e-6, err_msg="same-input noise")
+
+
 def symbol_reference(effective, estimated, sent, received):
-    """Independent, host-only references with RE first and the layer axis last."""
-    # These noiseless links have full column rank and unit symbol gain, including
-    # single-layer MMSE. Never use the detected symbols to set their own budget.
+    """Only the original noiseless DMRS fixtures have exactly representable inputs."""
     delta = estimated - effective
     assert np.all(np.abs(delta) <= 4 * np.finfo(np.float32).eps), "channel error"
-    assert np.all(np.linalg.matrix_rank(estimated) == effective.shape[1])
-    inverse = np.linalg.pinv(estimated)
-    reference = (inverse @ received[..., None])[..., 0]
-    propagation = -(inverse @ (delta @ sent[..., None]))[..., 0]
+    stages = references(effective, estimated, received)
+    np.testing.assert_array_equal(stages.hq, estimated)
+    np.testing.assert_array_equal(stages.yq, received)
+    reference = stages.rounded.symbols
+    propagation = -(stages.estimate.inverse @ (delta @ sent[..., None]))[..., 0]
 
-    # Short complex dot products plus the 1x1 / 2x2 solve. Allow for
-    # normal-equation conditioning, then one round-to-nearest complex64 store.
+    # Fixed accuracy requirement for these small, bounded fixtures. No
+    # condition-dependent allowance is used to accept a symbol.
     rx, layers = effective.shape
     n = 8 * (rx + layers + 2)
     u64 = np.finfo(np.float64).eps / 2
     gamma = n * u64 / (1 - n * u64)
     scale = np.maximum(1.0, np.linalg.norm(sent, axis=1))
-    arithmetic = (2 * gamma * np.linalg.cond(estimated)**2 * scale)[:, None]
+    arithmetic = (2 * gamma * scale)[:, None]
     assert np.all(np.isfinite(arithmetic))
+    assert np.all(np.abs(stages.ideal.symbols - sent) <= arithmetic)
+    assert np.all(np.abs(stages.propagation - propagation) <= arithmetic)
     assert np.all(np.abs(reference - sent - propagation) <= arithmetic)
     u32 = np.finfo(np.float32).eps / 2
+    # Retain the earlier proposal for review, separate from both pass criteria.
+    candidate = arithmetic * stages.estimate.condition[:, None]**2
+    stages.diagnostic_limit = np.abs(propagation) + candidate + u32 * (np.abs(reference) + candidate)
     solve_limit = arithmetic + u32 * (np.abs(reference) + arithmetic)
-    return reference, solve_limit, np.abs(propagation) + solve_limit
+    return stages, solve_limit, np.abs(propagation) + solve_limit
 
 
 def check_symbols(actual, sent, reference, solve_limit, link_limit):
@@ -138,7 +195,7 @@ def check_link(n_layers, n_ports, n_rx, algorithm):
     # frequency smoother uses float32 sin/cos even for a constant channel.
     grid = result.rx.reshape(n_rx, 14, 24)
     expected_h = xp.asarray(effective, dtype=xp.complex64)
-    for i, symbol in enumerate((2, 11)):
+    for i, symbol in enumerate(DMRS_SYMBOLS):
         expected = xp.sum(expected_h[:, :, None] * result.pilots[None, :, i], axis=1)
         xp.testing.assert_array_equal(grid[:, symbol, ::2], expected)
     xp.testing.assert_allclose(result.channel, xp.broadcast_to(expected_h[:, :, None, None], result.channel.shape),
@@ -161,7 +218,8 @@ def check_link(n_layers, n_ports, n_rx, algorithm):
     estimated = to_host(result.channel).reshape(n_rx, n_layers, -1).transpose(2, 0, 1).astype(np.complex128)
     received = to_host(result.rx).T.astype(np.complex128)
     sent = original.T
-    budget = symbol_reference(effective, estimated, sent, received)
+    stages, solve_limit, link_limit = symbol_reference(effective, estimated, sent, received)
+    budget = stages.rounded.symbols, solve_limit, link_limit
     indices = to_host(result.re)
     recovered = to_host(result.recovered).reshape(-1, n_layers)
     selected = to_host(result.selected_word).reshape(-1, n_layers)
@@ -169,8 +227,27 @@ def check_link(n_layers, n_ports, n_rx, algorithm):
     print(f"L={n_layers} P={n_ports} Rx={n_rx} {algorithm} legacy >1e-6: "
           f"grid={np.count_nonzero(error > 1e-6)}/{error.size}, "
           f"selected={np.count_nonzero(error[indices] > 1e-6)}/{selected.size}, peak={error.max():.9g}")
+    variances = to_host(result.variances).reshape(n_layers, -1).T
+    check_equalizer(recovered, variances, stages.rounded)
     check_symbols(recovered, sent, *budget)
     check_symbols(selected, sent[indices], *(field[indices] for field in budget))
+    # These are complex integer test symbols, not coded bits or a TB.
+    decisions = np.rint(recovered.real) + 1j * np.rint(recovered.imag)
+    errors = np.count_nonzero(decisions != sent)
+    assert errors == 0
+    pilot_mask = np.zeros(result.channel.shape[-2:], dtype=bool)
+    pilot_mask[list(DMRS_SYMBOLS), ::2] = True
+    channel_error = np.abs(estimated - effective)
+    worst_re, layer = np.unravel_index(error.argmax(), error.shape)
+    kappa = stages.estimate.condition.max()
+    print(f"DMRS pilot={channel_error[pilot_mask.ravel()].max():.9g} "
+          f"interpolated={channel_error[~pilot_mask.ravel()].max():.9g} "
+          f"solve={np.abs(recovered - stages.rounded.symbols).max():.9g} "
+          f"noise_rel={np.abs(variances / stages.rounded.variance - 1).max():.9g} "
+          f"propagation={np.abs(stages.propagation).max():.9g} "
+          f"quantization={np.abs(stages.quantization).max():.9g} "
+          f"worst_re={worst_re} layer={layer} symbol_errors={errors} "
+          f"kappa={kappa:.9g} diagnostic_excess={np.count_nonzero(error > stages.diagnostic_limit)}")
     return result
 
 
@@ -206,6 +283,6 @@ def test_symbol_budget_rejects_inaccurate_estimate_and_solve():
     eps = np.finfo(np.float32).eps
     with pytest.raises(AssertionError, match="channel error"):
         symbol_reference(h, h[None] + 8j * eps, h, h)
-    budget = symbol_reference(h, h[None] + 2j * eps, h, h)
+    stages, solve, link = symbol_reference(h, h[None] + 2j * eps, h, h)
     with pytest.raises(pytest.fail.Exception, match="solve error"):
-        check_symbols(h, h, *budget)
+        check_symbols(h, h, stages.rounded.symbols, solve, link)

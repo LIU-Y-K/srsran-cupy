@@ -28,6 +28,18 @@ def test_registered_module_accepts_local_additions_only(backend):
                 review_selection(ROOT, spec, backend, bad)
 
 
+@pytest.mark.parametrize("backend", ["numpy", "cupy"])
+def test_integer_ids_cannot_replace_reviewed_enum_names(backend):
+    for name, label, number in (("group2", "ModulationScheme.PI_2_BPSK", "0"),
+                                ("group6", "BaseGraph.BG1", "1")):
+        spec = MODULES[name]
+        ids = required_ids(ROOT, spec, backend)
+        original = next(i for i in ids if label in i)
+        ids[ids.index(original)] = original.replace(label, number)
+        with pytest.raises(ValueError, match="missing core coverage"):
+            review_selection(ROOT, spec, backend, ids)
+
+
 @pytest.mark.parametrize("problem", ["rename", "duplicate", "reorder", "omitted", "substitute",
                                      "failed", "skipped", "errors", "xfailed", "xpassed", "exit_code"])
 def test_new_cases_must_run_exactly_as_collected(problem):

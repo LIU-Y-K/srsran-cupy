@@ -30,7 +30,9 @@ SRSRAN_UPSTREAM_ROOT="$UPSTREAM" python -B tools/run_tests.py --modules group3 -
 
 每端全仓和模块分开收集。模块在执行前冻结本次完整 ID 列表，逐项比较实际选中与执行的 ID 和顺序。完整 CI 还将每组 ID 与全仓预收集中的对应目录逐项比较。只有核心用例的参数、属性和标准输出可用于适配器的原始向量及内部循环验收。所有用例都进入通过数和总数。
 
-[NumPy 联调核心](coverage/integration-numpy.json)与[CuPy 联调核心](coverage/integration-cupy.json)各含 27 项。按 `tests/integration/` 目录选取完整 node ID，包含参数化拓扑、算法、调制方式及无联调标记的判据自测。保留各模块对联调文件的声明检查。即使多个组引用同一文件，用例也只在全仓计一次。`pytest-<后端>.json` 的 `integration` 记录核心数、新增 ID 与总数。评审提升核心时要核对两端清单及对应指纹，保留历史 ID。未经评审的新增项只影响当次覆盖。
+[NumPy 联调核心](coverage/integration-numpy.json)与[CuPy 联调核心](coverage/integration-cupy.json)各含 35 项。按 `tests/integration/` 目录选取完整 node ID，包含参数化拓扑、算法、调制方式及无联调标记的判据自测。各模块的 `source.files` 和 `source.sha256` 包含本组声明的联调文件内容。即使多个组引用同一文件，用例也只在全仓计一次。`pytest-<后端>.json` 的 `integration` 记录核心数、新增 ID 与总数。评审提升核心时要核对两端清单及对应指纹，保留历史 ID。未经评审的新增项只影响当次覆盖。
+
+Python 3.11 起，`IntEnum` 的默认字符串变为整数。[公共 pytest 配置](../tests/conftest.py)为 2 号的 `ModulationScheme` 和 6 号的 `BaseGraph` 保留 Python 3.10 的自动参数名，例如 `ModulationScheme.PI_2_BPSK` 和 `BaseGraph.BG1`。显式 ID 优先，其他枚举及普通整数沿用 pytest 默认规则。收集和执行均按完整 ID 精确核对。
 
 模块 JSON 的 `tests.core` 是核心数量，`tests.added` 列出新增 ID，`tests.selected` 与 `tests.executed_ids` 分别记录选中与实际执行 ID。CSV 和 Markdown 报告列明新增数量，Orin 公开摘要只发布计数。下表列核心数。以 #22 为例，2 号两端新增 4 项非法配置、3 项全长扰码、1 项 LLR 舍入，CuPy 另增 3 项缓冲区复用。实际选中 1,682 / 1,691。
 
@@ -77,7 +79,7 @@ SRSRAN_UPSTREAM_ROOT="$UPSTREAM" python -B tools/run_tests.py --modules group3 -
 
 **条件数仅作诊断**　正规方程的条件数为 κ₂(Ĥ)²。早期开发版曾以 `a κ₂(Ĥ)²` 替代 a。该一阶估算未获评审，本版只输出 κ 和旧预算超限数。因 κ ≥ 1，固定要求不会比该提案更宽。双层四发两收场景 κ 约 6.687，不能代替强病态反例。
 
-额外 8 项按当次增量收集，保留每端原 27 项核心。已知非对角正常信道须恢复符号。病态样本 `H = [[1,1],[0,2⁻¹²]]` 在精确信道下须恢复，若估计左下元素变为 2⁻²²，两层解将分别偏离 `±x₀/1023`，即使同输入求解通过也须检出恢复超限。量化样本取 `H = 1 + 2⁻⁸`、`x = 1.5 + 0.5j`，预期 Q 为 2⁻⁷。错误层序、交换方差和误用量化前参考均须被拒绝。原始秩亏、量化后秩亏、非有限信道及非正方差样本须输出零符号与正无穷方差，不能按正常解验收。非有限接收值不进入双精度参考。
+两端核心清单均保留原 27 项，并纳入 8 项均衡边界用例。已知非对角正常信道须恢复符号。病态样本 `H = [[1,1],[0,2⁻¹²]]` 在精确信道下须恢复，若估计左下元素变为 2⁻²²，两层解将分别偏离 `±x₀/1023`，即使同输入求解通过也须检出恢复超限。量化样本取 `H = 1 + 2⁻⁸`、`x = 1.5 + 0.5j`，预期 Q 为 2⁻⁷。错误层序、交换方差和误用量化前参考均须被拒绝。原始秩亏、量化后秩亏、非有限信道及非正方差样本须输出零符号与正无穷方差，不能按正常解验收。非有限接收值不进入双精度参考。
 
 ```bash
 SRSRAN_CUPY_BACKEND=numpy python -B -m pytest -q -s tests/integration

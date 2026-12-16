@@ -176,6 +176,32 @@ def test_runtime_table_scope():
     assert "src/srsran_cupy/channel_processors/_ul_low_papr.json" in processors
 
 
+def test_declared_integration_sources(tmp_path, monkeypatch):
+    # Only change synthetic files. A shared link must affect all its owners.
+    monkeypatch.setattr("registry.inventory", lambda root, spec: {})
+    (tmp_path / "pyproject.toml").write_text("")
+    folder = tmp_path / "tests/integration"
+    folder.mkdir(parents=True)
+    for spec in MODULES.values():
+        for link in spec.integration:
+            (folder / f"{link}.py").write_text("original")
+
+    def sources():
+        return {name: provenance(tmp_path, spec)["source"] for name, spec in MODULES.items()}
+
+    before = sources()
+    for name, spec in MODULES.items():
+        assert set(before[name]["files"]) == {f"tests/integration/{link}.py" for link in spec.integration}
+    shared = folder / "test_modulation_link.py"
+    shared.write_text("changed")
+    changed = sources()
+    affected = {k for k in MODULES if before[k]["sha256"] != changed[k]["sha256"]}
+    assert affected == {"group2", "group4", "group5", "group8"}
+    shared.unlink()
+    with pytest.raises(ValueError, match="integration file"):
+        sources()
+
+
 def test_missing_adapter_preflight(tmp_path):
     (tmp_path / "tools/adapters").mkdir(parents=True)
     with pytest.raises(ValueError, match="adapters"):

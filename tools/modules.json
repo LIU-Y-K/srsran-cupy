@@ -25,7 +25,7 @@
       "folder": "channel_estimation", "package": "channel_estimation", "vectors": ["channel_estimation"],
       "entries": ["estimate_channel", "ChannelEstimatorConfig", "equalize", "is_supported", "ZFDetector", "MMSEDetector"],
       "operations": 0, "cpp": false, "dependencies": [],
-      "integration": ["test_precoding_equalization", "test_modulation_link"]
+      "integration": ["test_precoding_equalization", "test_modulation_link", "test_equalizer_boundaries"]
     },
     "group6": {
       "folder": "ldpc", "package": "channel_coding.ldpc", "vectors": ["ldpc"],

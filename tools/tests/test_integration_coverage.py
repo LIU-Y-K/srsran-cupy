@@ -19,13 +19,15 @@ def test_integration_inventory_and_additions(backend):
     # Shallow CPU checkouts have no parent tree. Review changes to this fingerprint
     # with the inventories. The independent host also checks earlier revisions.
     assert hashlib.sha256("\n".join(ids).encode()).hexdigest() == (
-        "dac2a844708f3c0d575daf65a4d72d0fb81173909636163b6c2f197f6089cd0e"
+        "0435a712f08f05f71b3b5d5c48ed2b615587d06d896a79855ee244947e5be3a7"
     )
+    assert sum(i.startswith("tests/integration/test_equalizer_boundaries.py::") for i in ids) == 8
+    assert "test_equalizer_boundaries" in MODULES["group5"].integration
     assert any(i.endswith("::test_symbol_budget_rejects_inaccurate_estimate_and_solve") for i in ids)
     modules = [i for spec in MODULES.values() for i in required_ids(ROOT, spec, backend)]
     extra = f"tests/integration/test_future.py::test_link[{backend}]"
     selected = [*modules, *ids, extra]
-    assert check_selection(ROOT, selected, backend) == dict(core=27, added=[extra], total=28)
+    assert check_selection(ROOT, selected, backend) == dict(core=35, added=[extra], total=36)
     stats = dict(selected=selected, executed_ids=selected, passed=len(selected), exit_code=0, problems=[])
     require_complete(stats, selected, ids)
     for changes in [dict(executed_ids=selected[:-1]), dict(skipped=1), dict(failed=1)]:

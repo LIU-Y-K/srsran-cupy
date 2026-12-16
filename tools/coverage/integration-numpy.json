@@ -1,5 +1,13 @@
 [
   "tests/integration/test_dmrs_ofdm.py::test_pdsch_dmrs_ofdm_roundtrip",
+  "tests/integration/test_equalizer_boundaries.py::test_invalid_channel_or_variance_is_an_erasure[1--1]",
+  "tests/integration/test_equalizer_boundaries.py::test_invalid_channel_or_variance_is_an_erasure[1-0]",
+  "tests/integration/test_equalizer_boundaries.py::test_invalid_channel_or_variance_is_an_erasure[nan-0.125]",
+  "tests/integration/test_equalizer_boundaries.py::test_known_complex_channel_and_wrong_layer_noise",
+  "tests/integration/test_equalizer_boundaries.py::test_rank_deficient_input_is_not_a_valid_solution[rank-deficient]",
+  "tests/integration/test_equalizer_boundaries.py::test_rank_deficient_input_is_not_a_valid_solution[rank-lost-at-cbf16]",
+  "tests/integration/test_equalizer_boundaries.py::test_rounding_cannot_be_charged_to_the_estimator",
+  "tests/integration/test_equalizer_boundaries.py::test_weak_direction_amplifies_small_channel_error",
   "tests/integration/test_ldpc_crc.py::test_ldpc_multiblock_crc_and_filler",
   "tests/integration/test_ldpc_crc.py::test_ldpc_segment_crc[4096-1-CRC24A-24]",
   "tests/integration/test_ldpc_crc.py::test_ldpc_segment_crc[600-2-CRC16-16]",

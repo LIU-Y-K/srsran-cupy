@@ -42,6 +42,12 @@ def provenance(root, spec):
               *(package / "common").rglob("*.py")]
     sources = [*(root / "tests" / spec.folder).rglob("*.py"),
                *(root / "bench" / spec.folder).rglob("*.py")]
+    # Shared tests run once in the full suite. Track their bytes for each declaring module.
+    for name in spec.integration:
+        path = root / "tests" / "integration" / f"{name}.py"
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"Missing or linked integration file: {path}")
+        sources.append(path)
     # Include runtime tables and declared dependencies, excluding separately owned subpackages.
     seen = set()
 

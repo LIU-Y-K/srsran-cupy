@@ -54,7 +54,22 @@ ldpc.decode_batch(codeword_llrs, config)
 - GPU 数组保留在设备上；输入可以是主机数组或所选后端的数组。
 - TB/CB CRC 调用 7号 `crc_bits`；本模块不复制生产 CRC。
 - 静态基图、shift 和节点索引按 BG/Zc 私有缓存；未验证多设备并发。
-- 同一速率匹配块重复选中同一缓冲位置时先合并 LLR，再按有限范围饱和。
+- 与 srsRAN `release_25_10` 的 `allot_llrs()` 一致：首次映射复制 LLR，
+  之后每次绕回或 HARQ 写回都执行一次饱和加法，有限结果裁剪到
+  `[-120,120]`。±127 按标量 `log_likelihood_ratio` 规则处理：相反符号
+  抵消，其余情况固定标记优先；filler 始终输出 +127。
+- CuPy 的批量译码使用单个融合核完成全部层迭代与收敛检查；编码尾部校验行
+  批量计算，避免按校验行逐次发射小算子。
+- 译码初始化按 srsRAN `release_25_10` 将输入软值截到 `[-64,64]`，因此
+  filler 的 +127 进入译码时也变为 +64；filler 数量只用于限定信息位/CRC
+  范围。分层迭代保存并替换每一层的 check-to-var 消息，每步先由
+  `soft - old_c2v` 饱和恢复 v2c，再计算归一化 min-sum 的 c2v，最后用
+  promotion sum 更新 soft。有限缩放系数为 0.8，加法为整数饱和运算，
+  超过 ±120 的 soft 提升为 ±127 固定标记。
+- `DecodeResult.converged` 表示当前硬判决满足全部有效校验层的奇偶校验，
+  是本模块的诊断语义，不等同于 CRC 校验通过。`success` 当前与其一致，
+  `crc_ok` 保留为 `None`；需要 CRC 结论时由调用方对返回比特调用 7号公共
+  CRC 接口。
 - HARQ 重传通过 `new_data=False` 对同一元数据键的私有缓冲做饱和合并；
   `clear_cache()` 释放该状态，不清理公共 CUDA 内存池。
 
@@ -64,7 +79,8 @@ ldpc.decode_batch(codeword_llrs, config)
   Rate matcher 25 组、Decoder 102 组及全零/近零 102 组；保留逐比特断言。
 - `tests/ldpc/test_public.py`：公共入口/后端类型、独立 `H·cᵀ=0`、经 7号公共
   CRC 的无噪声闭环、同传输与 HARQ LLR 合并、早停最小迭代约束和全零 LLR
-  失败语义。
+  失败语义；另覆盖 ±120 有限饱和、多圈混合正负合并、±127 固定标记、filler
+  及固定种子加噪分层译码回归。
 - 官方 `.dat`、参数头和哈希清单只在测试中读取，运行时不依赖向量文件。
 
 ```bash

@@ -137,6 +137,99 @@ def test_rate_dematch_combines_repeated_buffer_positions_both_backends():
     np.testing.assert_array_equal(_host(result.llrs), np.full(924, 2, dtype=np.int8))
 
 
+@pytest.mark.parametrize(("mode", "length"), (("repetition", 1848), ("HARQ", 924)))
+@pytest.mark.parametrize("value", (1, 60, 61, 64, -64))
+def test_rate_dematch_finite_llr_saturation_both_backends(value, mode, length):
+    ldpc.clear_cache()
+    metadata = CodeBlockMetadata(
+        base_graph=BaseGraph.BG1,
+        lifting_size=14,
+        rv=0,
+        modulation="BPSK",
+        full_length=924,
+        rm_length=length,
+        nof_filler_bits=0,
+    )
+    llrs = backend.xp.full(length, value, dtype=backend.xp.int8)
+    result = ldpc.rate_dematch(llrs, metadata, new_data=True)
+    if mode == "HARQ":
+        result = ldpc.rate_dematch(llrs, metadata, new_data=False)
+        assert result.combined_with_previous
+    expected = np.full(924, np.clip(2 * value, -120, 120), dtype=np.int8)
+    np.testing.assert_array_equal(_host(result.llrs), expected)
+
+
+def test_rate_dematch_sequential_clipping_and_fixed_markers_both_backends():
+    metadata = CodeBlockMetadata(
+        base_graph=BaseGraph.BG1,
+        lifting_size=14,
+        rv=0,
+        modulation="BPSK",
+        full_length=924,
+        rm_length=2772,
+        nof_filler_bits=0,
+    )
+    mixed = np.concatenate(
+        (
+            np.full(924, 100, dtype=np.int8),
+            np.full(924, 100, dtype=np.int8),
+            np.full(924, -100, dtype=np.int8),
+        )
+    )
+    result = ldpc.rate_dematch(
+        backend.xp.asarray(mixed), metadata, new_data=True
+    )
+    np.testing.assert_array_equal(_host(result.llrs), np.full(924, 20, dtype=np.int8))
+
+    ldpc.clear_cache()
+    harq_metadata = CodeBlockMetadata(
+        base_graph=BaseGraph.BG1,
+        lifting_size=14,
+        rv=0,
+        modulation="BPSK",
+        full_length=924,
+        rm_length=924,
+        nof_filler_bits=0,
+    )
+    for value, new_data, expected in ((100, True, 100), (100, False, 120), (-100, False, 20)):
+        result = ldpc.rate_dematch(
+            backend.xp.full(924, value, dtype=backend.xp.int8),
+            harq_metadata,
+            new_data=new_data,
+        )
+        np.testing.assert_array_equal(_host(result.llrs), np.full(924, expected, dtype=np.int8))
+
+    ldpc.clear_cache()
+    result = ldpc.rate_dematch(
+        backend.xp.full(924, -100, dtype=backend.xp.int8),
+        harq_metadata,
+        new_data=False,
+    )
+    np.testing.assert_array_equal(_host(result.llrs), np.full(924, -100, dtype=np.int8))
+
+    for value in (127, -127):
+        ldpc.clear_cache()
+        result = ldpc.rate_dematch(
+            backend.xp.full(2772, value, dtype=backend.xp.int8),
+            metadata,
+            new_data=True,
+        )
+        np.testing.assert_array_equal(_host(result.llrs), np.full(924, value, dtype=np.int8))
+
+    ldpc.clear_cache()
+    conflicting = np.concatenate(
+        (
+            np.full(924, 127, dtype=np.int8),
+            np.full(924, 127, dtype=np.int8),
+            np.full(924, -127, dtype=np.int8),
+        )
+    )
+    result = ldpc.rate_dematch(
+        backend.xp.asarray(conflicting), metadata, new_data=True
+    )
+    np.testing.assert_array_equal(_host(result.llrs), np.zeros(924, dtype=np.int8))
+
+
 def test_early_termination_honors_minimum_iterations_both_backends():
     rng = np.random.default_rng(6122026)
     message = rng.integers(0, 2, size=22 * 128, dtype=np.uint8)
@@ -157,6 +250,47 @@ def test_early_termination_honors_minimum_iterations_both_backends():
     assert result.success is True
     assert result.iterations >= 2
     np.testing.assert_array_equal(_host(result.bits)[: message.size], message)
+
+
+def test_noisy_layered_decoder_replaces_previous_layer_messages_both_backends():
+    ldpc.clear_cache()
+    tbc = 336
+    rate_matched_length = 510
+    packed = (37 * np.arange(tbc // 8) + 19).astype(np.uint8)
+    message = np.unpackbits(packed)
+    segmenter = SegmenterConfig(
+        BaseGraph.BG2,
+        nof_ch_symbols=rate_matched_length // 2,
+        modulation="QPSK",
+    )
+    codeblock = ldpc.segment_tx(backend.xp.asarray(message), segmenter).codeblocks[0]
+    encoded = ldpc.encode(
+        codeblock.bits,
+        EncoderConfig(BaseGraph.BG2, codeblock.metadata.lifting_size),
+    )
+    matched = ldpc.rate_match(encoded.bits, codeblock.metadata)
+    noise = np.random.default_rng(7601).normal(0, 50, rate_matched_length)
+    llrs = np.where(_host(matched.bits), -80, 80) + noise
+    recovered = ldpc.rate_dematch(
+        backend.xp.asarray(np.clip(np.rint(llrs), -120, 120).astype(np.int8)),
+        codeblock.metadata,
+        new_data=True,
+    )
+    result = ldpc.decode(
+        recovered.llrs,
+        DecoderConfig(
+            BaseGraph.BG2,
+            codeblock.metadata.lifting_size,
+            nof_filler_bits=codeblock.metadata.nof_filler_bits,
+            nof_crc_bits=16,
+            max_iterations=20,
+            early_termination=True,
+        ),
+    )
+    assert result.success is True
+    assert result.converged is True
+    assert result.iterations == 5
+    np.testing.assert_array_equal(_host(result.bits)[:tbc], message)
 
 
 def test_public_zero_llr_failure():

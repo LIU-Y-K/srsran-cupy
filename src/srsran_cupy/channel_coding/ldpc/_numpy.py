@@ -86,6 +86,35 @@ def _crc_bits(bits: np.ndarray, crc_type: str) -> np.ndarray:
     return np.asarray(public_crc_bits(bits, crc_type, xp=np), dtype=np.uint8)
 
 
+def _combine_llrs(left: np.ndarray, right: np.ndarray) -> np.ndarray:
+    a = np.asarray(left, dtype=np.int16)
+    b = np.asarray(right, dtype=np.int16)
+    left_inf = np.abs(a) == LLR_INFINITY
+    right_inf = np.abs(b) == LLR_INFINITY
+    finite = np.clip(
+        a.astype(np.int32) + b.astype(np.int32),
+        -LLR_FINITE_MAX,
+        LLR_FINITE_MAX,
+    )
+    special = np.where(a == -b, 0, np.where(left_inf, a, b))
+    return np.where(left_inf | right_inf, special, finite).astype(np.int8)
+
+
+def _promote_llrs(left: np.ndarray, right: np.ndarray) -> np.ndarray:
+    a = np.asarray(left, dtype=np.int16)
+    b = np.asarray(right, dtype=np.int16)
+    left_inf = np.abs(a) == LLR_INFINITY
+    right_inf = np.abs(b) == LLR_INFINITY
+    total = a.astype(np.int32) + b.astype(np.int32)
+    promoted = np.where(
+        total > LLR_FINITE_MAX,
+        LLR_INFINITY,
+        np.where(total < -LLR_FINITE_MAX, -LLR_INFINITY, total),
+    )
+    special = np.where(a == -b, 0, np.where(left_inf, a, b))
+    return np.where(left_inf | right_inf, special, promoted).astype(np.int32)
+
+
 def _qm(modulation: ModulationScheme) -> int:
     return modulation.q_m
 
@@ -461,7 +490,11 @@ class _NumpyBackend:
             output = np.zeros(block_length, dtype=np.int8)
         else:
             previous = self._harq_buffers.get(key)
-            output = previous.copy() if previous is not None else np.zeros(block_length, dtype=np.int8)
+            output = (
+                previous.copy()
+                if previous is not None
+                else np.zeros(block_length, dtype=np.int8)
+            )
         nof_systematic_bits = (parameters["K"] - 2) * lifting_size
         nof_info_bits = nof_systematic_bits - metadata.nof_filler_bits
         shift_k0 = (
@@ -480,41 +513,29 @@ class _NumpyBackend:
         tmp_index = shift_k0
         copy_mode = new_data
         while source_offset < source.size:
-            remaining = source[source_offset:]
             if tmp_index < nof_info_bits:
-                count = min(nof_info_bits - tmp_index, remaining.size)
+                count = min(nof_info_bits - tmp_index, source.size - source_offset)
+                contribution = source[source_offset : source_offset + count]
                 target = output[tmp_index : tmp_index + count]
                 if copy_mode:
-                    output[:tmp_index] = 0
-                    target[:] = remaining[:count]
+                    target[:] = contribution
                 else:
-                    target[:] = np.clip(
-                        target.astype(np.int32)
-                        + remaining[:count].astype(np.int32),
-                        -LLR_INFINITY,
-                        LLR_INFINITY,
-                    )
+                    target[:] = _combine_llrs(target, contribution)
                 tmp_index += count
                 source_offset += count
             elif copy_mode:
                 output[:nof_info_bits] = 0
 
-            if copy_mode:
-                output[nof_info_bits:nof_systematic_bits] = LLR_INFINITY
             if tmp_index < nof_systematic_bits:
                 tmp_index = nof_systematic_bits
 
-            remaining = source[source_offset:]
-            count = min(buffer_length - tmp_index, remaining.size)
+            count = min(buffer_length - tmp_index, source.size - source_offset)
+            contribution = source[source_offset : source_offset + count]
             target = output[tmp_index : tmp_index + count]
             if copy_mode:
-                target[:] = remaining[:count]
+                target[:] = contribution
             else:
-                target[:] = np.clip(
-                    target.astype(np.int32) + remaining[:count].astype(np.int32),
-                    -LLR_INFINITY,
-                    LLR_INFINITY,
-                )
+                target[:] = _combine_llrs(target, contribution)
             tmp_index = (tmp_index + count) % buffer_length
             source_offset += count
             if source_offset < source.size:
@@ -522,6 +543,7 @@ class _NumpyBackend:
 
         if copy_mode and tmp_index != 0:
             output[tmp_index:] = 0
+        output[nof_info_bits:nof_systematic_bits] = LLR_INFINITY
         self._harq_buffers[key] = output.copy()
         return DematchedCodeBlock(
             llrs=output,
@@ -557,6 +579,7 @@ class _NumpyBackend:
         nof_layers = min(codeblock_length // z - k, nof_check_nodes)
         matrix = _bg_matrix(base_graph, z)
         high_rate_nodes = k + 4
+        check_to_var: list[dict[int, np.ndarray]] = [{} for _ in range(nof_layers)]
 
         converged = False
         for iteration in range(config.max_iterations):
@@ -570,22 +593,24 @@ class _NumpyBackend:
 
                 # Isolate extension messages as in srsRAN: all extension edges use
                 # one scratch slot while updating a layer.
+                base_nodes = [min(var_node, high_rate_nodes) for var_node in connected]
                 edge_v2c: list[np.ndarray] = []
-                edge_c2v: list[np.ndarray] = []
-                for var_node in connected:
-                    base_node = min(var_node, high_rate_nodes)
-                    c2v = np.zeros(z, dtype=np.int32)
-                    c2v[:] = 0
-                    v2c = soft[var_node].copy()
+                for var_node, base_node in zip(connected, base_nodes):
+                    previous = check_to_var[check_node].get(base_node)
+                    v2c = (
+                        soft[var_node].copy()
+                        if previous is None
+                        else _combine_llrs(soft[var_node], -previous).astype(np.int32)
+                    )
                     edge_v2c.append(v2c)
-                    edge_c2v.append(c2v)
 
                 degree = len(connected)
-                min_one = np.full(z, LLR_INFINITY, dtype=np.int32)
-                min_two = np.full(z, LLR_INFINITY, dtype=np.int32)
+                min_one = np.full(z, LLR_FINITE_MAX, dtype=np.int32)
+                min_two = np.full(z, LLR_FINITE_MAX, dtype=np.int32)
                 min_index = np.zeros(z, dtype=np.int32)
                 sign_product = np.zeros(z, dtype=np.uint8)
                 rotated_messages: list[np.ndarray] = []
+                edge_c2v: list[np.ndarray] = []
                 for edge_index, (var_node, v2c) in enumerate(zip(connected, edge_v2c)):
                     shift = int(matrix[check_node, var_node]) % z
                     rotated = v2c[(np.arange(z) + shift) % z]
@@ -601,7 +626,6 @@ class _NumpyBackend:
 
                 for edge_index, (var_node, v2c) in enumerate(zip(connected, edge_v2c)):
                     shift = int(matrix[check_node, var_node]) % z
-                    base_index = min(var_node, high_rate_nodes)
                     tmp_index = (np.arange(z) + z - shift) % z
                     value = np.where(
                         min_index[tmp_index] != edge_index,
@@ -614,19 +638,12 @@ class _NumpyBackend:
                         np.round(0.8 * value),
                     ).astype(np.int32)
                     final_sign = sign_product[tmp_index] ^ (v2c < 0).astype(np.uint8)
-                    edge_c2v[edge_index][:] = np.where(final_sign == 0, value, -value)
+                    edge_c2v.append(np.where(final_sign == 0, value, -value))
 
+                for base_node, c2v in zip(base_nodes, edge_c2v):
+                    check_to_var[check_node][base_node] = c2v.copy()
                 for var_node, v2c, c2v in zip(connected, edge_v2c, edge_c2v):
-                    combined = v2c + c2v
-                    soft[var_node] = np.where(
-                        combined > LLR_FINITE_MAX,
-                        LLR_INFINITY,
-                        np.where(
-                            combined < -LLR_FINITE_MAX,
-                            -LLR_INFINITY,
-                            combined,
-                        ),
-                    )
+                    soft[var_node] = _promote_llrs(v2c, c2v)
 
             # A cheap and exact convergence check for the shortened code.
             syndrome = _syndrome(soft, matrix, nof_layers, z)

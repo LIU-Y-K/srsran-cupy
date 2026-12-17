@@ -19,7 +19,7 @@ def test_incomplete_collection(case):
     ids = {"empty": [], "duplicate": ["a", "a"], "dropped": ["a"]}.get(case, expected)
     problems = [[ids[-1], case, "details"]] if case in {"skipped", "xfailed", "error"} else []
     with pytest.raises(ValueError):
-        require_complete(dict(selected=ids, passed=len(ids), problems=problems, exit_code=0),
+        require_complete(dict(selected=ids, executed_ids=ids, passed=len(ids), problems=problems, exit_code=0),
                          ids, expected)
 
 
@@ -43,6 +43,7 @@ def test_registered_suites_and_defaults(monkeypatch):
     assert all(MODULES[k].operations == n for k, n in baseline.items())
     expected = {f"{spec.folder}-{backend}.json" for spec in MODULES.values()
                 for backend in ("numpy", "cupy")}
+    expected.update({"integration-numpy.json", "integration-cupy.json"})
     assert {p.name for p in Path(__file__).parents[1].joinpath("coverage").glob("*.json")} == expected
 
 

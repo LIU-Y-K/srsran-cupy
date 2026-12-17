@@ -56,7 +56,7 @@ def _names(values, pattern, *, required=False):
 def parse(raw):
     data = decode(raw, MANIFEST_LIMIT)
     if (not isinstance(data, dict) or set(data) != {"version", "registered", "pytest_only"}
-            or type(data["version"]) is not int or data["version"] != 1):
+            or type(data["version"]) is not int or data["version"] not in (1, 2)):
         raise ValueError("Unsupported module manifest")
     registered, pending = data["registered"], data["pytest_only"]
     if (not isinstance(registered, dict) or not registered or not isinstance(pending, dict)
@@ -94,11 +94,16 @@ def parse(raw):
     return dict(sorted(result.items())), dict(sorted(pending.items()))
 
 
+def module_id(node, folder):
+    if not isinstance(node, str) or not node.startswith(f"tests/{folder}/"):
+        return False
+    path, sep, test = node.partition("::")
+    return bool(sep and test and not {"", ".", ".."}.intersection(path.split("/")))
+
+
 def coverage(raw, folder):
     ids = decode(raw, COVERAGE_LIMIT)
-    if (not isinstance(ids, list) or not ids or not all(
-            isinstance(node, str) and node.startswith(f"tests/{folder}/")
-            and "::" in node and ".." not in node.split("::")[0].split("/") for node in ids)
+    if (not isinstance(ids, list) or not ids or not all(module_id(node, folder) for node in ids)
             or ids != sorted(set(ids))):
         raise ValueError(f"Invalid coverage inventory for {folder}")
     return ids

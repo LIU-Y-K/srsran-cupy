@@ -1,6 +1,14 @@
 {
-  "version": 1,
+  "version": 2,
   "registered": {
+    "group2": {
+      "folder": "modulation", "package": "modulation", "vectors": ["modulation"],
+      "entries": ["ModulationMapper", "DemodulationMapper", "ModulationScheme", "EvmCalculator",
+                  "Scrambler", "Descrambler", "GoldSequenceGenerator", "BitBuffer", "bit_pack",
+                  "bit_unpack", "hard_decision", "quantize_llr", "llr_sum"],
+      "operations": 0, "cpp": false, "dependencies": ["group4"],
+      "integration": ["test_modulation_link"]
+    },
     "group3": {
       "folder": "lower_phy", "package": "lower_phy", "vectors": ["ofdm_mod", "ofdm_dem"],
       "entries": ["OfdmModulator", "OfdmDemodulator", "cp_length", "modulate_grid", "demodulate_grid"],
@@ -11,7 +19,13 @@
       "folder": "sequences", "package": "sequences", "vectors": ["sequences"],
       "entries": ["gold_bits", "gold_xor", "low_papr_generate", "dmrs_generate", "map_reference", "extract_reference"],
       "operations": 9, "cpp": true, "dependencies": [],
-      "integration": ["test_dmrs_ofdm", "test_processor_bridges"]
+      "integration": ["test_dmrs_ofdm", "test_processor_bridges", "test_modulation_link"]
+    },
+    "group5": {
+      "folder": "channel_estimation", "package": "channel_estimation", "vectors": ["channel_estimation"],
+      "entries": ["estimate_channel", "ChannelEstimatorConfig", "equalize", "is_supported", "ZFDetector", "MMSEDetector"],
+      "operations": 0, "cpp": false, "dependencies": [],
+      "integration": ["test_precoding_equalization", "test_modulation_link", "test_equalizer_boundaries"]
     },
     "group6": {
       "folder": "ldpc", "package": "channel_coding.ldpc", "vectors": ["ldpc"],
@@ -29,7 +43,7 @@
       "folder": "precoding", "package": "precoding", "vectors": ["precoding"],
       "entries": ["map_layers", "demap_layers", "apply_precoding", "get_tpmi_select_info"],
       "operations": 0, "cpp": false, "dependencies": [],
-      "integration": ["test_precoding_layout"]
+      "integration": ["test_precoding_layout", "test_precoding_equalization", "test_modulation_link"]
     },
     "group9": {
       "folder": "channel_processors", "package": "channel_processors", "vectors": ["channel_processors"],
@@ -38,14 +52,5 @@
       "integration": ["test_processor_bridges"]
     }
   },
-  "pytest_only": {
-    "group2": {
-      "folder": "modulation",
-      "package": "modulation"
-    },
-    "group5": {
-      "folder": "channel_estimation",
-      "package": "channel_estimation"
-    }
-  }
+  "pytest_only": {}
 }

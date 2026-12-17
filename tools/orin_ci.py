@@ -6,16 +6,16 @@ import subprocess
 import sys
 
 from ci_summary import publish
-from pytest_gate import Audit
+from pytest_gate import Audit, require_complete
 from records import write_json
-from registry import MODULES, PYTEST_ONLY
-from preflight import check_selection
+from registry import MODULES, PYTEST_ONLY, required_ids
+from preflight import check, check_selection
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "artifacts"
 
 
-def full_suite(backend):
+def full_suite(backend, *, snapshot=False):
     import pytest
 
     # The external sandbox interpreter has no project installation or PYTHONPATH.
@@ -24,15 +24,19 @@ def full_suite(backend):
     if backend not in ("numpy", "cupy") or actual.xp.__name__ != backend:
         raise ValueError("Unexpected backend")
     OUTPUT.mkdir(exist_ok=True)
+    if not snapshot:
+        check(backend, OUTPUT)
+    collected = json.loads((OUTPUT / f"pytest-{backend}-collection.json").read_bytes())
     audit = Audit()
     marker = "not gpu" if backend == "numpy" else "not cpu"
     code = pytest.main(["-q", "-ra", "-m", marker, "-p", "no:cacheprovider"], plugins=[audit])
-    stats = audit.summary()
-    write_json(OUTPUT / f"pytest-{backend}.json", stats)
-    check_selection(ROOT, stats["selected"], backend)
-    return int(bool(code or stats["problems"] or not stats["total"]
-                    or len(set(stats["selected"])) != stats["total"]
-                    or stats["passed"] != stats["total"]))
+    stats = dict(audit.summary(), exit_code=int(code))
+    try:
+        stats["integration"] = check_selection(ROOT, stats["selected"], backend)
+    finally:
+        write_json(OUTPUT / f"pytest-{backend}.json", stats)
+    require_complete(stats, collected, collected)
+    return 0
 
 
 def run(log, *args, backend="numpy"):
@@ -58,6 +62,11 @@ def row(name, backend, stats, ok):
                     stats.get(k) for k in ("skipped", "failed", "errors", "xfailed", "xpassed"))))
 
 
+def matches_snapshot(stats, expected):
+    return (stats.get("selected") == expected == stats.get("executed_ids")
+            and stats.get("total") == len(expected))
+
+
 def verify(sha):
     actual = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     if actual != sha or (ROOT / ".venv").exists():
@@ -65,14 +74,19 @@ def verify(sha):
     OUTPUT.mkdir(exist_ok=True)
     if any(OUTPUT.iterdir()):
         raise ValueError("Expected an empty artifacts directory")
-    if not run("preflight.log", "tools/run_tests.py", "--check-registry", "--backend", "both"):
+    if not run("preflight.log", "tools/preflight.py", "--snapshot"):
         write_json(OUTPUT / "preflight-failed.json", {"sha": sha})
         return False
+    # Freeze the independent full collection before either backend executes.
+    expected = {b: json.loads((OUTPUT / f"pytest-{b}-collection.json").read_bytes())
+                for b in ("numpy", "cupy")}
+    core = {name: {b: len(required_ids(ROOT, spec, b)) for b in expected}
+            for name, spec in MODULES.items()}
     rows = []
-    for backend in ("numpy", "cupy"):
-        ok = run(f"pytest-{backend}.log", __file__, "--pytest", backend, backend=backend)
+    for backend, ids in expected.items():
+        ok = run(f"pytest-{backend}.log", __file__, "--from-snapshot", backend, backend=backend)
         stats = read_result(OUTPUT / f"pytest-{backend}.json")
-        rows.append(row("pytest", backend, stats, ok))
+        rows.append(row("pytest", backend, stats, ok and matches_snapshot(stats, ids)))
     ok = run("modules.log", "tools/run_tests.py", "--backend", "both", "--no-bench")
     runs = list(OUTPUT.glob("*/framework.json"))
     root = runs[0].parent if len(runs) == 1 else OUTPUT / "missing"
@@ -85,14 +99,16 @@ def verify(sha):
             valid = (result.get("status") == "PASS" and result.get("exit_code") == 0
                      and result.get("backend") == backend and result.get("module") == name
                      and result.get("git_commit") == sha)
-            rows.append(row(name, backend, result.get("tests", {}), valid))
+            ids = [i for i in expected[backend] if i.startswith(f"tests/{MODULES[name].folder}/")]
+            stats = result.get("tests", {})
+            rows.append(row(name, backend, stats, valid and matches_snapshot(stats, ids)))
     report = dict(sha=sha, rows=rows, ok=ok)
-    return publish(report, sha, MODULES, OUTPUT / "public", pending=PYTEST_ONLY)
+    return publish(report, sha, MODULES, OUTPUT / "public", pending=PYTEST_ONLY, core=core)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--pytest":
-        sys.exit(full_suite(sys.argv[2]))
+    if len(sys.argv) == 3 and sys.argv[1] in ("--pytest", "--from-snapshot"):
+        sys.exit(full_suite(sys.argv[2], snapshot=sys.argv[1] == "--from-snapshot"))
     if len(sys.argv) != 2:
         sys.exit("Usage: python -B tools/orin_ci.py <full commit SHA>")
     sys.exit(0 if verify(sys.argv[1]) else 1)

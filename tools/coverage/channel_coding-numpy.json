@@ -1,5 +1,8 @@
 [
   "tests/channel_coding/test_public.py::test_default_backend_and_batch",
+  "tests/channel_coding/test_uci_batch.py::test_two_blocks[1013-3000]",
+  "tests/channel_coding/test_uci_batch.py::test_two_blocks[360-1200]",
+  "tests/channel_coding/test_uci_batch.py::test_two_blocks[361-1089]",
   "tests/channel_coding/test_upstream_vectors.py::UpstreamVectors::test_cpp_polar_stages",
   "tests/channel_coding/test_upstream_vectors.py::UpstreamVectors::test_cpp_uci_encoder_and_crc_failure",
   "tests/channel_coding/test_upstream_vectors.py::UpstreamVectors::test_crc_all_polynomials",

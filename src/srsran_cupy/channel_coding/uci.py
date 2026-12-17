@@ -33,30 +33,23 @@ def uci_encode(bits, rate_length, qm=1, *, xp=None):
         return short_block_encode(values, rate_length, qm, xp=xp)
     crc_kind = _crc_name(payload_length)
     block_count = _codeblocks(payload_length, rate_length)
-    payload_per_block = payload_length // block_count
     rate_per_block = rate_length // block_count
-    outputs = []
-    for block_index in range(block_count):
-        if block_index == 0:
-            filler = payload_length % block_count
-            start = 0
-            stop = payload_per_block
-        else:
-            filler = 0
-            start = payload_per_block
-            stop = payload_length
-        prefix = xp.zeros((values.shape[0], filler), dtype=xp.uint8)
-        block = xp.concatenate((prefix, values[:, start:stop]), axis=-1)
-        protected = crc_append(block, crc_kind, xp=xp)
-        allocated = polar_allocate(
-            protected, protected.shape[-1], rate_per_block, n_max=10, xp=xp
-        )
-        encoded = polar_encode_allocated(allocated, xp=xp)
-        outputs.append(polar_rate_match(encoded, protected.shape[-1], rate_per_block, ibil=True, xp=xp))
+    batch = values.shape[0]
+    # Pad each odd payload once, before the first block. Adjacent rows then
+    # carry the two equal-length blocks of the same message through Polar.
+    if payload_length % block_count:
+        prefix = xp.zeros((batch, 1), dtype=xp.uint8)
+        values = xp.concatenate((prefix, values), axis=1)
+    blocks = values.reshape(batch * block_count, values.shape[1] // block_count)
+    protected = crc_append(blocks, crc_kind, xp=xp)
+    k = protected.shape[1]
+    allocated = polar_allocate(protected, k, rate_per_block, n_max=10, xp=xp)
+    encoded = polar_encode_allocated(allocated, xp=xp)
+    matched = polar_rate_match(encoded, k, rate_per_block, ibil=True, xp=xp)
+    result = matched.reshape(batch, block_count * rate_per_block)
     if rate_length % block_count:
         # TS 38.212 §6.3.1.5 fills the residual transmission positions with zero.
-        outputs.append(xp.zeros((values.shape[0], rate_length % block_count), dtype=xp.uint8))
-    result = xp.concatenate(outputs, axis=-1)
+        result = xp.concatenate((result, xp.zeros((batch, 1), dtype=xp.uint8)), axis=1)
     return result[0] if single else result
 
 
@@ -73,27 +66,17 @@ def uci_decode(llr, payload_length, qm=1, *, xp=None):
 
     crc_kind = _crc_name(payload_length)
     block_count = _codeblocks(payload_length, rate_length)
-    payload_per_block = payload_length // block_count
     rate_per_block = rate_length // block_count
-    messages = []
-    valid = xp.ones(soft.shape[0], dtype=xp.bool_)
-    for block_index in range(block_count):
-        if block_index == 0:
-            filler = payload_length % block_count
-            block_payload = payload_per_block
-        else:
-            filler = 0
-            block_payload = payload_length - payload_per_block
-        protected_length = filler + block_payload + (6 if crc_kind == "CRC6" else 11)
-        decoded = polar_decode(
-            soft[:, block_index * rate_per_block : (block_index + 1) * rate_per_block],
-            protected_length,
-            rate_per_block,
-            n_max=10,
-            ibil=True,
-            xp=xp,
-        )
-        valid &= crc_check(decoded, crc_kind, xp=xp)
-        messages.append(decoded[:, filler : filler + block_payload])
-    result = xp.concatenate(messages, axis=-1)
+    batch = soft.shape[0]
+    filler = payload_length % block_count
+    payload_per_block = (payload_length + filler) // block_count
+    k = payload_per_block + (6 if crc_kind == "CRC6" else 11)
+    # Ignore any residual position at the end of each transmitted message.
+    blocks = soft[:, :block_count * rate_per_block].reshape(batch * block_count, rate_per_block)
+    decoded = polar_decode(blocks, k, rate_per_block, n_max=10, ibil=True, xp=xp)
+    valid = crc_check(decoded, crc_kind, xp=xp)
+    if block_count == 2:
+        valid = valid[::2] & valid[1::2]
+    messages = decoded[:, :payload_per_block].reshape(batch, payload_length + filler)
+    result = xp.ascontiguousarray(messages[:, filler:])
     return (result[0], valid[0]) if single else (result, valid)

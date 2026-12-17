@@ -4,7 +4,7 @@
 
 from functools import lru_cache
 
-from ._arrays import array_module, rows, xor_reduce
+from ._arrays import array_module, constant_table, rows, xor_reduce
 
 
 POLYNOMIALS = {
@@ -34,7 +34,12 @@ def _weights(length, polynomial):
 def _remainder(bits, polynomial, xp):
     if bits.shape[-1] == 0:
         return xp.zeros(bits.shape[0], dtype=xp.uint32)
-    weights = xp.asarray(_weights(bits.shape[-1], polynomial), dtype=xp.uint32)
+    length = bits.shape[-1]
+    # Bound device storage even for callers supplying unrestricted transport blocks.
+    if length <= 1024:
+        weights = constant_table(xp, _weights, length, polynomial, dtype=xp.uint32)
+    else:
+        weights = xp.asarray(_weights(length, polynomial), dtype=xp.uint32)
     return xor_reduce(xp.where(bits != 0, weights, xp.uint32(0)), -1, xp)
 
 

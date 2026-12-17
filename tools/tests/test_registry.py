@@ -256,9 +256,17 @@ def test_modulation_registration():
     for group in ("group2", "group4", "group5", "group8"):
         assert "test_modulation_link" in MODULES[group].integration
     cpu, gpu = (set(required_ids(ROOT, spec, b)) for b in BACKENDS)
-    assert cpu < gpu and len(gpu - cpu) == 6
-    assert all(node.startswith("tests/modulation/test_public.py::test_gpu_kernels_match_host_reference[")
-               for node in gpu - cpu)
+    prefix = "tests/modulation/test_public.py::test_"
+    schemes = ("PI_2_BPSK", "BPSK", "QPSK", "QAM16", "QAM64", "QAM256")
+    lengths = (8192, 8193, 10003)
+    invalid = ("bits_per_thread-16", "bits_per_thread-64", "max_jump_pow2-0", "register_bits-32")
+    shared = {f"{prefix}gold_generator_rejects_specs_the_kernels_cannot_honour[{case}]" for case in invalid}
+    shared.update(f"{prefix}scrambler_paths_cover_full_length[{n}]" for n in lengths)
+    shared.add(f"{prefix}llr_quantization_rounds_half_to_even_pending_issue1_q3")
+    gpu_only = {f"{prefix}gpu_kernels_match_host_reference[ModulationScheme.{name}]" for name in schemes}
+    gpu_only.update(f"{prefix}gpu_scrambler_paths_overwrite_reused_buffers[{n}]" for n in lengths)
+    assert shared <= cpu < gpu
+    assert gpu - cpu == gpu_only
     assert modulation.expected_parameters().keys() <= cpu
 
 
@@ -270,7 +278,7 @@ def test_group5_registration(tmp_path):
     assert "test_precoding_equalization" in MODULES["group8"].integration
     counts = {name: {b: len(required_ids(ROOT, module, b)) for b in BACKENDS}
               for name, module in MODULES.items()}
-    assert counts["group2"] == {"numpy": 1674, "cupy": 1680}
+    assert counts["group2"] == {"numpy": 1682, "cupy": 1691}
     assert counts["group5"] == {"numpy": 136, "cupy": 136}
     rows = [dict(suite=name, backend=b, passed=n, total=n, ok=True)
             for name, pair in counts.items() for b, n in pair.items()]

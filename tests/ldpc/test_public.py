@@ -9,6 +9,7 @@ from srsran_cupy.channel_coding import crc_check, crc_append, ldpc
 from srsran_cupy.channel_coding.ldpc import (
     BaseGraph,
     CodeBlockMetadata,
+    ContractError,
     DecoderConfig,
     EncoderConfig,
     SegmenterConfig,
@@ -228,6 +229,25 @@ def test_rate_dematch_sequential_clipping_and_fixed_markers_both_backends():
         backend.xp.asarray(conflicting), metadata, new_data=True
     )
     np.testing.assert_array_equal(_host(result.llrs), np.zeros(924, dtype=np.int8))
+
+
+def test_rate_dematch_rejects_buffer_ending_inside_filler_both_backends():
+    metadata = CodeBlockMetadata(
+        base_graph=BaseGraph.BG1,
+        lifting_size=14,
+        rv=0,
+        modulation="BPSK",
+        nref=256,
+        full_length=924,
+        rm_length=924,
+        nof_filler_bits=28,
+    )
+    with pytest.raises(ContractError, match="filler region"):
+        ldpc.rate_dematch(
+            backend.xp.zeros(924, dtype=backend.xp.int8),
+            metadata,
+            new_data=True,
+        )
 
 
 def test_early_termination_honors_minimum_iterations_both_backends():

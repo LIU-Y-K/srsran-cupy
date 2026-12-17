@@ -7,13 +7,14 @@
 | 阶段 | 触发与范围 | 判据 |
 |---|---|---|
 | 公共 CPU | PR 和 main，托管 Python 3.10，不依赖 CuPy | 全仓收集和执行、清单内所有正式模块的覆盖、待注册模块的全仓检查、跨模块回环、原 OFDM A/B 通过。3.8 只跑独立 OFDM 脚本作兼容提示 |
-| Orin 自动回归 | 仅在隔离环境就绪且维护者启用后，main 合入后自动或在 main 手动 | 两端独立进程执行，GPU 实算，缺项、静默回退、跳过、环境断言失败均不得标通过。不执行性能对照 |
+| Orin 自动回归 | 仅在隔离环境就绪且维护者启用后，按路径筛选 `main` 推送，或在 `main` 手动调度 | 两端独立进程执行，GPU 实算，缺项、静默回退、跳过、环境断言失败均不得标通过。不执行性能对照 |
 | Orin NX 8GB 正式验收 | 1 号手动安排，独立目录复用板上原环境 | 记录受测提交、源码与输入 SHA-256、双端覆盖、耗时、资源及失败。手动选择三方测试，与自动回归互斥 |
 
 ## 评审与签收
 
 - 保护分支的三个必过检查：`NumPy Tests (Python 3.10)`、`Verify Script & Baseline A/B Smoke (CPU-only)`、`PR Hygiene & Guardrails`。至少一名有写权限的其他维护者批准、解决评审对话；新提交使旧批准失效。3.8 是兼容提示，自动标签不是验收。管理员例外不作为普通合入流程。
 - [Orin 工作流](../.github/workflows/ci-gpu-selfhosted.yml) 已部署，仍由 `SRSRAN_GPU_ENABLED` 开关控制。仅允许本仓 `main` 的 push 或手动调度；未启用、未执行、缺摘要均不是通过。公开 PR 不直接运行在板端。区分取码失败、计算失败、摘要拒收，不能仅凭耗时诊断超时。
+- 自动回归只豁免变更全部限于 `rfcs/**`、根目录 `README.md`、`CONTRIBUTING.md`、`AGENTS.md`、`CLAUDE.md`、`.github/CODEOWNERS` 和 `.github/PULL_REQUEST_TEMPLATE.md` 的推送。记录为“路径免测（未执行）”。只要包含其他路径，仍执行完整双端回归。CPU CI、PR Hygiene 和 `main` 手动调度不受该过滤影响。详见[触发与切换说明](../docs/ci-self-hosted-setup.md#触发与结果记录)。
 - 可查证样本：[主线 `0b1aa3f` 的 Orin 记录](https://github.com/Triwalt/srsran-cupy/actions/runs/49760959333)，全仓 NumPy 3,148/3,148，CuPy 2,922/2,922。3、4、6、7、8、9 号另有双端分项，2、5 号为 `pytest_only`；分项与全仓重叠，不相加。`stage_replay=not_run` 表示没有执行 9 号专项重读。这些数值不是未来版本的硬编码阈值。
 
 ## 注册与报告

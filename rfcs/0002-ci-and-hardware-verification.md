@@ -1,8 +1,10 @@
 # RFC 0002 分层 CI 与实机验证
 
-评审中（1 号同意本范围定稿，待正式签收） · Triwalt（3 号）原拟，1 号修订 · 2026-12-16 · [讨论 #2](https://github.com/Triwalt/srsran-cupy/issues/2)
+**已接受** · Triwalt（3 号）原拟，1 号修订 · 2026-12-16 定稿，2026-12-18 补录 · [讨论 #2](https://github.com/Triwalt/srsran-cupy/issues/2)
 
-**定稿范围**：[1 号评审意见](https://github.com/Triwalt/srsran-cupy/pull/25#issuecomment-7771345867)确认分层验收：PR 审核看云端必过项；主线正确性另看对应 SHA 的 Orin 回归；性能、资源与整链结论须有专项证据。三者不得替代。核心用例保护、新用例自动纳入和 2、5 号正式注册由后续实现 PR 单独验证，不作为本次已上线功能。
+**签收决议**　2026-12-16，1 号先在 #25 中[确认范围](https://github.com/Triwalt/srsran-cupy/pull/25#issuecomment-7771345867)，随后在对 `5aa7fd6` 的[正式评审](https://github.com/Triwalt/srsran-cupy/pull/25#pullrequestreview-6372304332)中同意分层 CI 与实机验收规则定稿。[合入提交 `6a3d6bb`](https://github.com/Triwalt/srsran-cupy/commit/6a3d6bb1ca84a588e9fb7edd38dca34762df7022)保留了受审原文。PR 以云端必过项和维护者评审为准，主线正确性按合入 SHA 核对 Orin 回归，性能、资源与整链结论须有专项证据。三者分别记录，不能互相替代。
+
+**后续实施**　[#26](https://github.com/Triwalt/srsran-cupy/pull/26) 补齐 2、5 号注册，2–9 号八组均可独立调度，并对模块和跨组联调实施核心保护与新增测试自动纳入。[#29](https://github.com/Triwalt/srsran-cupy/pull/29) 增加了下述主线推送路径豁免。
 
 | 阶段 | 触发与范围 | 判据 |
 |---|---|---|

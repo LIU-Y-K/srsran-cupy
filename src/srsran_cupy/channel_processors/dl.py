@@ -142,6 +142,34 @@ def pdsch_tx(tb, cfg):
     return _transmit(tb, cfg, actual, geom)
 
 
+def _pdsch_tx_2x2(tb, cfg):
+    """Private two-layer QPSK experiment with explicit [port, layer] weights.
+
+    Data and co-located type-1 DMRS layers use the same public precoder,
+    without an additional identity normalization or cbf16 quantization.
+    Public transmitters retain their scaled-identity-only contract.
+    """
+    actual, geom = _configuration(cfg)
+    if actual.nof_layers != 2 or actual.modulation != 'QPSK':
+        raise NotImplementedError('private 2x2 PDSCH requires two QPSK layers')
+    if type(cfg.get('nof_ports')) is not int or cfg['nof_ports'] != 2:
+        raise ValueError('private 2x2 PDSCH requires nof_ports=2')
+    weights = cfg.get('precoding_weights')
+    require_array(weights, cp.complex64, ndim=2, name='precoding_weights')
+    if weights.shape != (2, 2) or not bool(cp.all(cp.isfinite(weights))):
+        raise ValueError('precoding_weights must be finite complex64 [2,2]')
+    # Normalize in complex128 only for validation, avoiding complex64
+    # determinant overflow/underflow without altering transmitted weights.
+    magnitude = cp.max(cp.abs(weights.astype(cp.complex128)))
+    if not bool(magnitude > 0):
+        raise ValueError('precoding_weights must be nonsingular')
+    normalized = weights.astype(cp.complex128) / magnitude
+    determinant = normalized[0, 0]*normalized[1, 1] - normalized[0, 1]*normalized[1, 0]
+    if not bool(cp.abs(determinant) > 0):
+        raise ValueError('precoding_weights must be nonsingular')
+    return _transmit(tb, cfg, actual, geom, _mimo_weights=weights.copy())
+
+
 def pusch_tx_offline(tb, cfg):
     """生成 UL0 类无噪单层 QPSK 网格；CDM2 导频幅度为 10**(3/20)。
 
@@ -165,13 +193,14 @@ def pusch_tx_offline(tb, cfg):
     return _transmit(tb, cfg, actual, actual, dmrs_boost_db=boost)
 
 
-def _transmit(tb, cfg, actual, geom, *, dmrs_boost_db=0.0):
+def _transmit(tb, cfg, actual, geom, *, dmrs_boost_db=0.0, _mimo_weights=None):
     require_array(tb, cp.uint8, name='packed TB')
     if not tb.flags.c_contiguous:
         raise ValueError('packed TB must be contiguous')
     if tb.size*8 != actual.tbs_bits:
         raise ValueError('packed TB size differs from tbs_bits')
-    weights, scale = _weights(cfg, actual.nof_layers)
+    weights, scale = (_weights(cfg, actual.nof_layers) if _mimo_weights is None
+                      else (_mimo_weights, cp.float32(1.0)))
     data_l, data_k, masks = _data_plan(geom)
     nre = int(data_l.size)
     G = nre * _QM[actual.modulation] * actual.nof_layers
@@ -195,8 +224,16 @@ def _transmit(tb, cfg, actual, geom, *, dmrs_boost_db=0.0):
     slot = actual.slot_index % (10*(1 << actual.numerology))
     refs = generate_dmrs(cfg)
     pilot_layers = refs.value.reshape(actual.nof_layers, -1)
-    # 目前只接受缩放单位阵。不同 CDM 组占用不同子载波，不能跨组混合。
-    pilots = pilot_layers * (scale * cp.float32(10 ** (dmrs_boost_db / 20)))
+    if _mimo_weights is None:
+        # 公共入口仅接受缩放单位阵，不跨不同子载波上的 CDM 组混合。
+        pilots = pilot_layers * (scale * cp.float32(10 ** (dmrs_boost_db / 20)))
+    else:
+        # 两层 type-1 端口 1000/1001 共享 RE，以频域 OCC 区分。
+        pilot_l = refs.symbol.reshape(2, -1)
+        pilot_k = refs.subcarrier.reshape(2, -1)
+        if not bool(cp.all(pilot_l[0] == pilot_l[1]) & cp.all(pilot_k[0] == pilot_k[1])):
+            raise ValueError('private 2x2 DMRS layers must share coordinates')
+        pilots = precoding.apply_precoding(pilot_layers, matrix, quantize_cbf16=False)
     mapped = sequences.ReferenceSignals(refs.port, refs.symbol, refs.subcarrier, pilots.ravel())
     sequences.map_reference(mapped, grid)
     dmrs_mask = cp.zeros_like(grid, dtype=cp.bool_)
@@ -241,4 +278,11 @@ def _transmit(tb, cfg, actual, geom, *, dmrs_boost_db=0.0):
                        scrambler='modulation.Scrambler', mapper='modulation.ModulationMapper',
                        payload_backend=('cupy-cuda' if GPU else 'numpy'),
                        host_payload_fallback=False)
+    if _mimo_weights is not None:
+        diagnostics.update(
+            nof_layers=2, nof_ports=2, identity_scale=None, dmrs_scale=None,
+            precoding='explicit 2x2 [port,layer], no additional scaling',
+            dmrs_precoder='precoding.apply_precoding',
+            dmrs_mapping='co-located type1 layers, frequency OCC, then port precoding',
+            implementation_revision='group9-private-pdsch-2x2-v1')
     return TxResult(grid, stages, diagnostics)

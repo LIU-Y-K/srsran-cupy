@@ -497,6 +497,8 @@ class _NumpyBackend:
             )
         nof_systematic_bits = (parameters["K"] - 2) * lifting_size
         nof_info_bits = nof_systematic_bits - metadata.nof_filler_bits
+        if metadata.nof_filler_bits and nof_info_bits <= buffer_length < nof_systematic_bits:
+            raise ContractError("Nref buffer must not end inside the filler region")
         shift_k0 = (
             int(
                 np.floor(

@@ -703,6 +703,8 @@ class _CupyBackend:
         buffer_length = min(metadata.nref, block_length) if metadata.nref > 0 else block_length
         systematic_bits = (parameters["K"] - 2) * lifting_size
         info_bits = systematic_bits - metadata.nof_filler_bits
+        if metadata.nof_filler_bits and info_bits <= buffer_length < systematic_bits:
+            raise ContractError("Nref buffer must not end inside the filler region")
         key = self._harq_key(metadata)
         if new_data:
             output = cp.zeros(block_length, dtype=cp.int8)

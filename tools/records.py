@@ -31,6 +31,16 @@ def fingerprint(root, paths):
     return {"sha256": digest, "files": files}
 
 
+def common_test_source(root, backend):
+    """Track the full-suite tests separately from module runtime dependencies."""
+    folder = root / "tests/common"
+    paths = [root / "tests/conftest.py", root / f"tools/coverage/common-{backend}.json",
+             *folder.rglob("*.py")]
+    if len(paths) == 2 or any(not p.is_file() or p.resolve() != p for p in paths):
+        raise ValueError("Missing or linked common test source")
+    return fingerprint(root, paths)
+
+
 def provenance(root, spec):
     from registry import inventory, MODULES
     commit = None

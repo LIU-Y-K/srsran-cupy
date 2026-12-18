@@ -19,5 +19,7 @@
 | [0003](0003-lower-phy-ofdm.md) | OFDM 模块契约 | 评审中，1 号同意定稿、待签收 · [#5](https://github.com/Triwalt/srsran-cupy/issues/5) | 1、3、4、5、8、9 号 | Triwalt（3 号） |
 | [0004](0004-channel-processors.md) | 共享信道处理器与离线链路 | 评审中 · [#11](https://github.com/Triwalt/srsran-cupy/issues/11) | 1–9 号 | 9 号 |
 | [0005](0005-public-chain-acceptance.md) | 全公共模块端到端集成与验收 | 草案 · [#24](https://github.com/Triwalt/srsran-cupy/issues/24) | 1–9 号 | Triwalt（3 号） |
+| [0006](0006-waveform-channel.md) | 统一时域信道仿真与同步损伤注入 | 草案 · [#35](https://github.com/Triwalt/srsran-cupy/issues/35) | 1、3、4、5、8、9 号 | Triwalt（3 号） |
+| [0007](0007-link-benchmark.md) | 端到端通信性能与实时性 Benchmark | 草案 · [#36](https://github.com/Triwalt/srsran-cupy/issues/36) | 1–9 号 | Triwalt（3 号） |
 
 提请定稿不等于已接受；各项独立表决，不要求其他 RFC 同时结案。请在表内对应讨论中回复“同意范围 / 反例和建议 / 验证记录”。1 号确认后同步修改正文和索引，附决议链接。执行类任务另按验收证据关闭。

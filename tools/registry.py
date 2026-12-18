@@ -1,4 +1,5 @@
 """Bind the runner to the reviewed manifest and vector bytes."""
+import hashlib
 from pathlib import Path
 
 from module_manifest import MANIFEST_LIMIT, coverage, decode, module_id, parse
@@ -16,6 +17,14 @@ NOTICES = {
 }
 
 
+# Shallow checkouts have no previous tree. Review these pins with each promotion.
+# The independent host also enforces the first-parent history of each inventory.
+COMMON_CORE_SHA256 = {
+    "numpy": "cccc60f74b9ef0dc59831a2d433ba52e99c8ff819536355f5b8dd87a71bc5a2a",
+    "cupy": "cccc60f74b9ef0dc59831a2d433ba52e99c8ff819536355f5b8dd87a71bc5a2a",
+}
+
+
 def required_ids(root, spec, backend):
     return folder_ids(root, spec.folder, backend)
 
@@ -24,7 +33,10 @@ def folder_ids(root, folder, backend):
     path = root / "tools/coverage" / f"{folder}-{backend}.json"
     if path.is_symlink():
         raise ValueError("Linked coverage file")
-    return coverage(path.read_bytes(), folder)
+    ids = coverage(path.read_bytes(), folder)
+    if folder == "common" and hashlib.sha256("\n".join(ids).encode()).hexdigest() != COMMON_CORE_SHA256[backend]:
+        raise ValueError(f"common/{backend}: changed reviewed inventory")
+    return ids
 
 
 def review_selection(root, spec, backend, ids):

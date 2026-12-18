@@ -1,0 +1,8 @@
+[
+  "tests/common/test_backend.py::test_numpy_public_imports_do_not_probe_cupy",
+  "tests/common/test_backend.py::test_requested_array_library",
+  "tests/common/test_parametrize_ids.py::test_automatic_parameter_id[1]",
+  "tests/common/test_parametrize_ids.py::test_automatic_parameter_id[BaseGraph.BG1]",
+  "tests/common/test_parametrize_ids.py::test_automatic_parameter_id[ModulationScheme.PI_2_BPSK]",
+  "tests/common/test_parametrize_ids.py::test_explicit_id_and_unrelated_enum[explicit]"
+]

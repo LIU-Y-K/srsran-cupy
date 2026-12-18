@@ -1,3 +1,4 @@
+from fnmatch import fnmatchcase
 import json
 from pathlib import Path
 import sys
@@ -11,6 +12,7 @@ from ci_summary import publish
 from registry import MODULES, required_ids
 
 SHA = "a" * 40
+ORIN_WORKFLOW = ROOT / ".github/workflows/ci-gpu-selfhosted.yml"
 
 
 def report():
@@ -65,19 +67,59 @@ def test_malformed_results_never_published(tmp_path, problem):
 
 
 def test_orin_workflow_contract():
-    path = ROOT / ".github/workflows/ci-gpu-selfhosted.yml"
-    workflow = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
-    assert workflow["on"] == {"push": {"branches": ["main"]}, "workflow_dispatch": ""}
+    workflow = yaml.load(ORIN_WORKFLOW.read_text(), Loader=yaml.BaseLoader)
+    ignored = ["rfcs/**", "README.md", "CONTRIBUTING.md", "AGENTS.md", "CLAUDE.md",
+               ".github/CODEOWNERS", ".github/PULL_REQUEST_TEMPLATE.md"]
+    assert workflow["on"] == {
+        "push": {"branches": ["main"], "paths-ignore": ignored},
+        "workflow_dispatch": "",
+    }
     assert workflow["permissions"] == {"contents": "read"}
+    assert set(workflow["jobs"]) == {"verify"}
     job = workflow["jobs"]["verify"]
+    assert "permissions" not in job
     assert set(job["runs-on"]) == {"self-hosted", "linux", "ARM64", "srsran-cupy-orin"}
-    assert "github.ref == 'refs/heads/main'" in job["if"]
-    assert "vars.SRSRAN_GPU_ENABLED == 'true'" in job["if"]
+    assert job["if"] == (
+        "github.repository == 'Triwalt/srsran-cupy' && "
+        "github.ref == 'refs/heads/main' && "
+        "vars.SRSRAN_GPU_ENABLED == 'true'"
+    )
     assert job["timeout-minutes"] == "90"
-    assert "SRSRAN_CI_ENTRY" in job["steps"][0]["run"]
-    assert job["steps"][-1]["with"]["path"].endswith("/summary.json")
-    assert job["steps"][-1]["with"]["retention-days"] == "14"
-    assert "run_threeway" not in path.read_text()
+    launch, summary, upload = job["steps"]
+    assert "uses" not in launch and "uses" not in summary
+    assert "SRSRAN_CI_ENTRY" in launch["run"] and '"$GITHUB_SHA"' in launch["run"]
+    assert summary["if"] == "always()"
+    assert upload["uses"].startswith("actions/upload-artifact@")
+    assert upload["with"]["path"].endswith("/summary.json")
+    assert upload["with"]["retention-days"] == "14"
+    assert "run_threeway" not in ORIN_WORKFLOW.read_text()
+
+
+@pytest.mark.parametrize("changed, should_run", [
+    (["rfcs/0002-ci-and-hardware-verification.md", "rfcs/notes/example.md"], False),
+    (["README.md", "CONTRIBUTING.md", "AGENTS.md", "CLAUDE.md"], False),
+    ([".github/CODEOWNERS", ".github/PULL_REQUEST_TEMPLATE.md"], False),
+    (["rfcs/README.md", "README.md", ".github/CODEOWNERS"], False),
+    (["rfcs/README.md", "src/srsran_cupy/common/backend.py"], True),
+    (["tests/conftest.py", "README.md"], True),
+    (["tests/vectors/channel_estimation/NOTICE.md"], True),
+    (["docs/modules/modulation.md"], True),
+    (["docs/README.md"], True),
+    (["tools/README.md"], True),
+    (["requirements.txt"], True),
+    (["pyproject.toml"], True),
+    ([".github/workflows/ci-gpu-selfhosted.yml"], True),
+    (["tools/coverage/modulation-cupy.json"], True),
+    (["tools/modules.json"], True),
+    (["tools/orin_ci.py"], True),
+    (["rfcs-old/README.md"], True),
+])
+def test_orin_main_push_paths(changed, should_run):
+    # Only literals and a trailing /** are allowed by the contract above.
+    workflow = yaml.load(ORIN_WORKFLOW.read_text(), Loader=yaml.BaseLoader)
+    ignored = workflow["on"]["push"]["paths-ignore"]
+    exempt = [any(fnmatchcase(path, pattern) for pattern in ignored) for path in changed]
+    assert (not all(exempt)) == should_run
 
 
 def test_missing_gpu_preserves_cpu_verdict(monkeypatch, tmp_path):

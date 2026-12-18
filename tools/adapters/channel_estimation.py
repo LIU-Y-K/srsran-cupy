@@ -39,8 +39,8 @@ def check(audit, result):
             or {m.name: m.size for m in entries} != members):
         raise ValueError("Unexpected equalizer archive contents")
     other = Counter(node.split("::")[0] for node in audit.selected if node not in cases)
-    if other != {"tests/channel_estimation/test_equalization.py": 8,
+    if other != {"tests/channel_estimation/test_equalization.py": 9,
                  "tests/channel_estimation/test_estimator.py": 2}:
         raise ValueError("Incomplete equalizer or estimator coverage")
     result["tests"]["coverage"] = dict(definitions=len(cases), **counts, members=len(members),
-                                       equalizer=8, estimator=2, definitions_sha256=digest)
+                                       equalizer=9, estimator=2, definitions_sha256=digest)

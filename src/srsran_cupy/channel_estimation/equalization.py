@@ -258,12 +258,11 @@ class ZFDetector(_BaseEqualizer):
         ch_3d: Any,
         nvar_arr: Any,
     ) -> Tuple[Any, Any]:
-        """全向量化双层 2xN (2x2 / 2x4) ZF 解析伪逆均衡。"""
+        """全向量化双层 2xN (2x2 / 2x4) ZF 解析伪逆均衡（支持逐端口不等噪声方差）。"""
         _, nof_re = rx_2d.shape
         tx_scaling = float(self.config.tx_scaling)
 
-        nvar_single = float(nvar_arr[0])
-        if not (math.isfinite(nvar_single) and nvar_single > 0.0):
+        if not bool(xp.all(xp.isfinite(nvar_arr) & (nvar_arr > 0.0))):
             return (
                 xp.zeros((2, nof_re), dtype=xp.complex64),
                 xp.full((2, nof_re), xp.inf, dtype=xp.float32),
@@ -271,6 +270,7 @@ class ZFDetector(_BaseEqualizer):
 
         rx_128 = apply_cbf16(rx_2d).astype(xp.complex128)
         ch_128 = apply_cbf16(ch_3d).astype(xp.complex128)
+        nvar_col = nvar_arr.astype(xp.float64)[:, xp.newaxis]
 
         h0 = ch_128[:, 0, :]
         h1 = ch_128[:, 1, :]
@@ -284,29 +284,26 @@ class ZFDetector(_BaseEqualizer):
         xi_mod_sq = xp.real(xi * xi_conj)
 
         d_pinv = tx_scaling * (h0_norm_sq * h1_norm_sq - xi_mod_sq)
-        d_nvars = tx_scaling * d_pinv
 
         valid_re = (
             h_finite
             & xp.isfinite(d_pinv)
             & (d_pinv > 0.0)
-            & xp.isfinite(d_nvars)
-            & (d_nvars > 0.0)
         )
 
         safe_d_pinv = xp.where(valid_re, d_pinv, 1.0)
-        safe_d_nvars = xp.where(valid_re, d_nvars, 1.0)
         d_pinv_rcp = 1.0 / safe_d_pinv
-        d_nvars_rcp = 1.0 / safe_d_nvars
 
-        matched_0 = xp.sum(xp.conj(h0) * rx_128, axis=0)
-        matched_1 = xp.sum(xp.conj(h1) * rx_128, axis=0)
+        # 均衡器权矩阵行向量（已含 1/d_pinv，满足 eq_symbols = W @ rx）
+        w0 = (h1_norm_sq[xp.newaxis, :] * xp.conj(h0) - xi[xp.newaxis, :] * xp.conj(h1)) * d_pinv_rcp[xp.newaxis, :]
+        w1 = (h0_norm_sq[xp.newaxis, :] * xp.conj(h1) - xi_conj[xp.newaxis, :] * xp.conj(h0)) * d_pinv_rcp[xp.newaxis, :]
 
-        s0 = xp.where(valid_re, (h1_norm_sq * matched_0 - xi * matched_1) * d_pinv_rcp, 0.0 + 0.0j).astype(xp.complex64)
-        s1 = xp.where(valid_re, (h0_norm_sq * matched_1 - xi_conj * matched_0) * d_pinv_rcp, 0.0 + 0.0j).astype(xp.complex64)
+        s0 = xp.where(valid_re, xp.sum(w0 * rx_128, axis=0), 0.0 + 0.0j).astype(xp.complex64)
+        s1 = xp.where(valid_re, xp.sum(w1 * rx_128, axis=0), 0.0 + 0.0j).astype(xp.complex64)
 
-        nv0_raw = (nvar_single * h1_norm_sq * d_nvars_rcp).astype(xp.float32)
-        nv1_raw = (nvar_single * h0_norm_sq * d_nvars_rcp).astype(xp.float32)
+        # 逐端口加权等效噪声方差 sum_p |W[l, p]|^2 * sigma_p^2（各端口等方差时严格退化为 srsRAN 标量公式）
+        nv0_raw = xp.sum(xp.real(w0 * xp.conj(w0)) * nvar_col, axis=0).astype(xp.float32)
+        nv1_raw = xp.sum(xp.real(w1 * xp.conj(w1)) * nvar_col, axis=0).astype(xp.float32)
 
         nv0 = xp.where(valid_re & xp.isfinite(nv0_raw), nv0_raw, xp.float32(xp.inf)).astype(xp.float32)
         nv1 = xp.where(valid_re & xp.isfinite(nv1_raw), nv1_raw, xp.float32(xp.inf)).astype(xp.float32)

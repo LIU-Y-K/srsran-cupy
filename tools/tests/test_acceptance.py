@@ -43,7 +43,7 @@ def test_registered_suites_and_defaults(monkeypatch):
     assert all(MODULES[k].operations == n for k, n in baseline.items())
     expected = {f"{spec.folder}-{backend}.json" for spec in MODULES.values()
                 for backend in ("numpy", "cupy")}
-    expected.update({"integration-numpy.json", "integration-cupy.json"})
+    expected.update(f"{f}-{b}.json" for f in ("integration", "common") for b in ("numpy", "cupy"))
     assert {p.name for p in Path(__file__).parents[1].joinpath("coverage").glob("*.json")} == expected
 
 

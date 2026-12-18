@@ -1,9 +1,9 @@
 # RFC 0003: 底层 OFDM 调制与解调规范（3 号模块）
 
-- 状态：**评审中（1 号同意本范围定稿，待正式签收）**。[评审记录](https://github.com/Triwalt/srsran-cupy/pull/25#issuecomment-7771345867)确认单时隙端口轴、批量波形拼接、归一化、结果所有权和旧接口兼容。只覆盖 OFDM 模块契约与模块验收，不签收整链。
+- 状态：**已接受**（2026-12-16 定稿，2026-12-18 补录，限 OFDM 模块级契约与验收范围）
 - 起草人：Triwalt（3 号）
 - 受影响模块：1 号（统一入口）、3 号（本模块）、4 号（参考信号映射）、5 号（信道估计输入网格）、8 号（预编码输出网格）、9 号（PDSCH/PUSCH 链路装配）
-- 评审人：1、4、5、8、9 号模块负责人；合并人：1 号模块负责人
+- 原列评审范围为 1、4、5、8、9 号。本次由 1 号签收。
 - 创建日期：2026-12-15
 
 ## 1. 动机
@@ -89,9 +89,13 @@ OFDM 调制与解调处于物理层最底端（对应 srsRAN `phy/lower/modulati
 - **维持逐符号切片拷贝 + 每次调用上传查找表（v1 `d0fd0c7` 做法）**：在 Orin 15 W 下仅 4096 解调每次就重复上传 896 KiB 且调制产生 28 次零碎拷贝，中位耗时 0.87–2.40 ms，慢于原生 C++，已淘汰。
 - **默认强制开启 CUDA Graph**：在桌面实测中收益不稳定且限制固定形状、额外占用缓冲区，改为保留可选接口、默认关闭。
 
-## 6. 提请定稿的范围与证据
+## 6. 签收范围与证据
 
-本次只签收 OFDM 的数学定义、端口与时隙布局、缩放和结果所有权。请 1、4、5、8、9 号在 [#5](https://github.com/Triwalt/srsran-cupy/issues/5) 确认，或给出与调用方不兼容的最小输入。
+2026-12-16，1 号在 #25 中[确认范围](https://github.com/Triwalt/srsran-cupy/pull/25#issuecomment-7771345867)，随后在对 `5aa7fd6` 的[正式评审](https://github.com/Triwalt/srsran-cupy/pull/25#pullrequestreview-6372304332)中同意 OFDM 模块级契约及验收范围定稿。[合入提交 `6a3d6bb`](https://github.com/Triwalt/srsran-cupy/commit/6a3d6bb1ca84a588e9fb7edd38dca34762df7022)保留了受审原文。接口兼容问题继续在 [#5](https://github.com/Triwalt/srsran-cupy/issues/5) 跟进。
+
+签收覆盖上述数学定义和模块验收判据。跨模块单时隙接口保留端口轴 `[P,S,K] ↔ [P,T]`，批量网格 `[B,P,S,K]` 的波形按时隙沿时间轴拼接，原单端口入口保持兼容。发端使用未归一化 IDFT，无噪声回环只在接收端补一次 `1/N`。OFDM 返回数组独立于内部复用工作区。
+
+真实处理器装配、整链正确性、信道损伤、性能与 RF 实机验证均需另行验收。
 
 - [端口测试](../tests/lower_phy/test_public.py)检查单、双端口轴与旧 API 的逐端口输出；[导频回环](../tests/integration/test_dmrs_ofdm.py)检查 4 → 3 的坐标和值；[预编码回环](../tests/integration/test_precoding_layout.py)检查 8 → 3 的复权重和端口布局。
 - [9 号 OfflineSlot](../src/srsran_cupy/channel_processors/offline.py) 在批量入口添加时隙轴，接收端只补一次 `1/N`。`tx_grid` 引用调用者输入，不能当作 OFDM 新分配的结果。

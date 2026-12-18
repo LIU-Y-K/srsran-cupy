@@ -88,6 +88,7 @@ def test_pending_and_registered_gate(backend, monkeypatch):
     monkeypatch.setattr(preflight, "PYTEST_ONLY", pending)
     ids = [i for spec in specs.values() for i in required_ids(ROOT, spec, backend)]
     ids.extend(folder_ids(ROOT, "integration", backend))
+    ids.extend(folder_ids(ROOT, "common", backend))
     with pytest.raises(ValueError, match="pytest-only"):
         preflight.check_selection(ROOT, ids, backend)
     ids.append("tests/modulation/test_public.py::test_public")
@@ -271,7 +272,7 @@ def test_group5_registration(tmp_path):
     counts = {name: {b: len(required_ids(ROOT, module, b)) for b in BACKENDS}
               for name, module in MODULES.items()}
     assert counts["group2"] == {"numpy": 1674, "cupy": 1680}
-    assert counts["group5"] == {"numpy": 136, "cupy": 136}
+    assert counts["group5"] == {"numpy": 137, "cupy": 137}
     rows = [dict(suite=name, backend=b, passed=n, total=n, ok=True)
             for name, pair in counts.items() for b, n in pair.items()]
     for b in BACKENDS:
@@ -283,7 +284,7 @@ def test_group5_registration(tmp_path):
     for b in BACKENDS:
         count = counts["group2"][b]
         assert f"| group2 | {b} | PASS | {count}/{count} |" in summary
-        assert f"| group5 | {b} | PASS | 136/136 |" in summary
+        assert f"| group5 | {b} | PASS | 137/137 |" in summary
     for group in ("group2", "group5"):
         with pytest.raises(ValueError, match="Missing"):
             publish(dict(data, rows=[r for r in rows if r["suite"] != group]), SHA, MODULES, tmp_path)

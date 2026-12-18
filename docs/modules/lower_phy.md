@@ -30,3 +30,23 @@ SRSRAN_CUPY_BACKEND=numpy python -m pytest -q -ra -m 'not gpu' tests/lower_phy
 SRSRAN_CUPY_BACKEND=cupy python -m pytest -q -ra -m 'not cpu' tests/lower_phy
 python -B tools/run_tests.py --modules group3 --backend both --no-bench
 ~~~
+
+## 时域信道回放（RFC 0006）
+
+`apply_channel` 放在调制和解调之间。不修改 `OfflineSlot.roundtrip` 的单位信道语义。以下示例给第二径加两个样点延迟，并保留实际送入解调器的接收波形。
+
+```python
+from srsran_cupy.lower_phy import (xp, apply_channel, modulate_grid, demodulate_grid,
+                                    OfdmModulator, OfdmDemodulator)
+
+n = 512
+grid = xp.ones((1, 14, 312), dtype=xp.complex64)
+tx_samples = modulate_grid(OfdmModulator(0, 26, n), grid)
+taps = xp.asarray([1, 0.25j], dtype=xp.complex64)[:, None, None]
+rx_samples = apply_channel(tx_samples, taps, delays=(0, 2), sample_rate_hz=n * 15000)
+rx_grid = demodulate_grid(OfdmDemodulator(0, 26, n, scale=1/n), rx_samples)
+```
+
+- 输入 `tx[P,T]`、静态抽头 `taps[D,Rx,P]`、可选的已缩放复噪声 `noise[Rx,T]` 均为当前设备的 `complex64` 数组。`delays` 是从 0 开始、严格递增的主机整数序列。先按端口混合和延迟求和，再按 `phase_rad`、`cfo_hz` 旋转，最后加噪。正 `timing_samples` 表示右移；每径总偏移绝对值须小于 T。波形外补零，输出裁至 T 点。
+- 返回独立连续的 `complex64[Rx,T]`，不缓存输入、状态或卷积尾部。按当前流执行，不显式同步或回传。跨时隙连续相位和多径需拼接后一次传入。自定义初相或信道后不能再以 `rx_grid == grid` 作为判据。
+- 不在函数内抽噪声、估计功率或生成真值。校验数组有限性、在指定参考端按含 CP 的样点功率生成固定噪声及记录输入摘要由调用方在计时外处理，见 [RFC 0006 §2.3](../../rfcs/0006-waveform-channel.md)。[独立测试](../../tests/lower_phy/test_channel.py)使用合成网格核对时域求和、CP 临界点和去 CP 后的噪声映射，不替代 TB、CRC 或性能验收。

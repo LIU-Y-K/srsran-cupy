@@ -12,6 +12,11 @@
 /src/srsran_cupy/common/                 @Triwalt @Leinno2
 /tools/                                  @Leinno2 @Triwalt
 
+# 公共测试与跨组联调（1 号主责，3 号协审）
+/tests/common/                           @Leinno2 @Triwalt
+/tests/integration/                      @Leinno2 @Triwalt
+/tests/conftest.py                       @Leinno2 @Triwalt
+
 # Group 3: 底层 OFDM 调制解调与基准
 /src/srsran_cupy/lower_phy/              @Triwalt
 /tests/lower_phy/                        @Triwalt

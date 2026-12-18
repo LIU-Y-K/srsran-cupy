@@ -69,11 +69,15 @@ def apply_channel(tx, taps, *, delays, sample_rate_hz, timing_samples=0,
         start, stop = max(0, shift), min(length, length + shift)
         rx[:, start:stop] += taps[i] @ tx[:, start - shift:stop - shift]
 
-    if cfo or phase:
-        # Keep the phase ramp in double precision even for long concatenated slots.
+    # Reducing a large initial phase modulo rounded 2*pi loses precision.
+    # Keep it separate so that adding the ramp cannot swallow small increments.
+    initial = complex(math.cos(phase), math.sin(phase))
+    if cfo:
         step = math.tau * (math.remainder(cfo, fs) / fs)
-        angle = math.remainder(phase, math.tau) + step * xp.arange(length, dtype=xp.float64)
-        rx *= xp.exp(1j * angle).astype(xp.complex64)
+        angle = step * xp.arange(length, dtype=xp.float64)
+        rx *= (initial * xp.exp(1j * angle)).astype(xp.complex64)
+    elif phase:
+        rx *= xp.complex64(initial)
     if noise is not None:
         rx += noise
     return rx

@@ -117,11 +117,32 @@ def test_cp_boundary(advance):
     np.testing.assert_allclose(to_host(result)[0, 1, 156], expected, atol=1e-6)
 
 
+@pytest.mark.parametrize('phase', [1e12, 1e16, -1e16])
+@pytest.mark.parametrize('cfo', [0, 1], ids=['constant', 'quarter-rate'])
+def test_large_initial_phase(phase, cfo):
+    tx = xp.ones((1, 4), dtype=xp.complex64)
+    taps = xp.ones((1, 1, 1), dtype=xp.complex64)
+    rx = apply_channel(tx, taps, delays=[0], sample_rate_hz=4, cfo_hz=cfo, phase_rad=phase)
+    # Exact quarter-turns: no modulo or addition to the large angle in the oracle.
+    expected = cmath.exp(1j * phase) * np.array([1, 1j, -1, -1j]) ** cfo
+    np.testing.assert_allclose(to_host(rx[0]), expected, atol=1e-6, rtol=0)
+
+
 @pytest.mark.parametrize('options', [
-    {'sample_rate_hz': 0}, {'sample_rate_hz': np.inf}, {'phase_rad': np.nan},
-    {'cfo_hz': -np.inf}, {'timing_samples': 1.5}, {'timing_samples': True},
-    {'timing_samples': -4}, {'timing_samples': 2}, {'delays': []}, {'delays': [0]},
-    {'delays': [1, 2]}, {'delays': [0, 0]}, {'delays': [0, -1]}, {'delays': [0, 2.0]},
+    pytest.param({'sample_rate_hz': 0}, id='fs-zero'),
+    pytest.param({'sample_rate_hz': np.inf}, id='fs-inf'),
+    pytest.param({'phase_rad': np.nan}, id='phase-nan'),
+    pytest.param({'cfo_hz': -np.inf}, id='cfo-negative-inf'),
+    pytest.param({'timing_samples': 1.5}, id='timing-fraction'),
+    pytest.param({'timing_samples': True}, id='timing-bool'),
+    pytest.param({'timing_samples': -4}, id='timing-before-record'),
+    pytest.param({'timing_samples': 2}, id='timing-last-tap-outside'),
+    pytest.param({'delays': []}, id='delay-empty'),
+    pytest.param({'delays': [0]}, id='delay-count'),
+    pytest.param({'delays': [1, 2]}, id='delay-start'),
+    pytest.param({'delays': [0, 0]}, id='delay-duplicate'),
+    pytest.param({'delays': [0, -1]}, id='delay-decreasing'),
+    pytest.param({'delays': [0, 2.0]}, id='delay-float'),
 ])
 def test_invalid_config(options):
     config = dict(delays=(0, 2), sample_rate_hz=1)

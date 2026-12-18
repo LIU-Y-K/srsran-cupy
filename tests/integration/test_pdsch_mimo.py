@@ -8,7 +8,7 @@ import pytest
 from srsran_cupy import channel_estimation as ce
 from srsran_cupy.channel_processors import dl
 from srsran_cupy.common.backend import xp, to_host
-from srsran_cupy.lower_phy import OfdmModulator, OfdmDemodulator
+from srsran_cupy.lower_phy import OfdmModulator, OfdmDemodulator, apply_channel
 from test_precoding_equalization import references, check_equalizer
 
 pytestmark = pytest.mark.integration
@@ -32,7 +32,9 @@ def transmit(cfg, seed):
     mod = OfdmModulator(0, 26, 512)
     demod = OfdmDemodulator(0, 26, 512, scale=1/512)
     wave = mod.modulate_batch(tx.grid[None], cfg["slot_index"])
-    mixed = xp.asarray(H, dtype=xp.complex64) @ wave
+    # 单径、零延迟，时域按端口混合，避免在 Orin 上申请 cuBLAS 句柄。
+    taps = xp.asarray(H[None], dtype=xp.complex64)
+    mixed = apply_channel(wave, taps, delays=[0], sample_rate_hz=512 * 15_000)
     grid = demod.demodulate_batch(mixed, 1, cfg["slot_index"])[0]
     expected = H @ to_host(tx.grid).reshape(2, -1)
     np.testing.assert_allclose(to_host(grid).reshape(2, -1), expected, rtol=1e-5, atol=1e-5)

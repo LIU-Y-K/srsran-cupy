@@ -14,7 +14,7 @@
 
 发送资源网格 → 3 号 OFDM（含 CP）→ **本提案** → 3 号 OFDM 解调 → 接收资源网格 → 5、9 号接收处理。上下行分别测试，不把 PDSCH 当成 PUSCH 的发送端。
 
-拟议入口 `apply_channel(tx, taps, *, delays, sample_rate_hz, timing_samples=0, cfo_hz=0, phase_rad=0, noise=None)`，尚未实现。第一版每次处理一段独立记录；调用方可先按时间拼接多个时隙。
+[独立变换实现](../src/srsran_cupy/lower_phy/channel.py)：`apply_channel(tx, taps, *, delays, sample_rate_hz, timing_samples=0, cfo_hz=0, phase_rad=0, noise=None)`。仅此入口已实现，处理器装配与整链验收另计。第一版每次处理一段独立记录；调用方可先按时间拼接多个时隙。
 
 | 量 | 形状和语义 |
 |---|---|

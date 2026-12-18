@@ -11,7 +11,7 @@
     },
     "group3": {
       "folder": "lower_phy", "package": "lower_phy", "vectors": ["ofdm_mod", "ofdm_dem"],
-      "entries": ["OfdmModulator", "OfdmDemodulator", "cp_length", "modulate_grid", "demodulate_grid"],
+      "entries": ["OfdmModulator", "OfdmDemodulator", "cp_length", "modulate_grid", "demodulate_grid", "apply_channel"],
       "operations": 4, "cpp": true, "dependencies": [],
       "integration": ["test_dmrs_ofdm", "test_precoding_layout"]
     },

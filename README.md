@@ -3,7 +3,7 @@
 [![CPU CI](https://github.com/Triwalt/srsran-cupy/actions/workflows/ci-cpu.yml/badge.svg?branch=main)](https://github.com/Triwalt/srsran-cupy/actions/workflows/ci-cpu.yml)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 
-课程实践以 CuPy 转写为基础目标，选取 [srsRAN Project](https://github.com/srsran/srsRAN_Project) release_25_10 的部分 NR 物理层算法。团队另做 NumPy 参考、可选 C++ 对照、同机延迟与工程集成。统一框架按[模块清单](tools/modules.json)调度。全仓 pytest 另含公共测试、跨模块联调与框架自测。
+课程实践以 CuPy 转写为基础目标，选取 [srsRAN Project](https://github.com/srsran/srsRAN_Project) release_25_10 的部分 NR 物理层算法。团队另做 NumPy 参考、可选 C++ 对照、同机延迟与工程集成。统一框架按[模块清单](tools/modules.json)调度。注册目录按后端[自动纳入新增测试](tools/README.md#核心覆盖与新增测试)，保留全部已评审核心。全仓 pytest 另含公共测试、跨模块联调与框架自测。
 
 ## 在干净检出运行
 
@@ -28,8 +28,10 @@ SRSRAN_CUPY_BACKEND=cupy python -B tools/orin_ci.py --pytest cupy
 
 | 注册键 | 公共包 `srsran_cupy.` 下的入口 | 说明 |
 |---|---|---|
+| group2 | `modulation` | [调制解调、扰码与比特工具](docs/modules/modulation.md) |
 | group3 | `lower_phy` | [OFDM、CP、相位与端口](docs/modules/lower_phy.md) |
 | group4 | `sequences` | [Gold、低 PAPR、DMRS 与网格](docs/modules/sequences.md) |
+| group5 | `channel_estimation` | [信道估计、插值与均衡](docs/modules/channel_estimation.md) |
 | group6 | `channel_coding.ldpc` | [LDPC、分段、速率匹配与译码](docs/modules/ldpc.md) |
 | group7 | `channel_coding` | [CRC、短块、Polar 与 UCI](docs/modules/channel_coding.md) |
 | group8 | `precoding` | [层映射、预编码与码本](docs/modules/precoding.md) |
@@ -40,7 +42,7 @@ SRSRAN_CUPY_BACKEND=cupy python -B tools/orin_ci.py --pytest cupy
 
 ## 维护与复现
 
-1 号负责首次集中迁移、公共接口、验收框架和资源协调。算法及原测试归原作者，作者复核后接管所属模块。2、5 号提交时参照[注册及验收流程](tools/README.md)和 [4 号接入范例](docs/srsran-cupy标准模块接入范例-4号序列与DMRS.md)。
+1 号负责首次集中迁移、公共接口、验收框架和资源协调。算法及原测试归原作者，作者复核后接管所属模块。新增模块时参照[注册及验收流程](tools/README.md)和 [4 号接入范例](docs/srsran-cupy标准模块接入范例-4号序列与DMRS.md)。
 
 [交付规范 v0.7](docs/srsran-cupy项目结构与交付规范-v0.7.md) · [贡献流程](CONTRIBUTING.md) · [分工与链路](docs/architecture-and-roadmap.md) · [RFC](rfcs/README.md) · [统一测试与 C++](tools/README.md) · [迁移复核](docs/migration.md)
 

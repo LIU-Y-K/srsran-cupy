@@ -9,7 +9,7 @@ def _clean_counts(record):
                for k in ("failed", "skipped", "errors", "xfailed", "xpassed"))
 
 
-def publish(report, sha, modules, directory, *, pending=(), counts=None):
+def publish(report, sha, modules, directory, *, pending=(), counts=None, core=None):
     """Expectations come from the caller, never from the result being projected."""
     modules, pending = list(modules), list(pending)
     if (not isinstance(report, dict) or type(report.get("ok")) is not bool
@@ -24,7 +24,7 @@ def publish(report, sha, modules, directory, *, pending=(), counts=None):
     expected = {(m, b) for m in ["pytest", *modules] for b in ("numpy", "cupy")}
     lines = [f"### Orin · `{sha}`", "", "| Suite | Backend | Result | Passed / selected |",
              "|---|---|---|---:|"]
-    rows = []
+    rows, additions = [], []
     for item in report["rows"]:
         if (not isinstance(item, dict) or type(item.get("ok")) is not bool
                 or not isinstance(item.get("suite"), str) or not isinstance(item.get("backend"), str)
@@ -40,13 +40,23 @@ def publish(report, sha, modules, directory, *, pending=(), counts=None):
         if counts is not None and name != "pytest" and total != counts[name][backend]:
             raise ValueError("Unexpected suite size")
         ok = item["ok"] is True and passed == total and total > 0
-        rows.append(dict(suite=name, backend=backend, passed=passed, total=total, ok=ok))
+        row = dict(suite=name, backend=backend, passed=passed, total=total, ok=ok)
+        if core is not None and name != "pytest" and total:
+            minimum = core[name][backend]
+            if type(minimum) is not int or not 0 < minimum <= total:
+                raise ValueError("Invalid core count")
+            row.update(core=minimum, added=total - minimum)
+            if total > minimum:
+                additions.append(f"- {name} / {backend} · {minimum} core + {total - minimum} additional")
+        rows.append(row)
         lines.append(f"| {name} | {backend} | {'PASS' if ok else 'FAIL'} | {passed}/{total} |")
     if expected:
         raise ValueError("Missing suite")
     success = report["ok"] is True and all(row["ok"] for row in rows)
     lines.extend(["", "**PASS**" if success else "**FAIL**",
                   "", "Module tests overlap with the full pytest suite."])
+    if additions:
+        lines.extend(["", "Additional tests included in selected totals", *additions])
     if pending:
         lines.extend(["", "Pytest only, registration pending · " + ", ".join(pending)])
     if "group9" in modules:

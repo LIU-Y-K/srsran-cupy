@@ -21,6 +21,14 @@ xp.testing.assert_array_equal(bits, x)
 
 作者接管前请复核双端输入摘要、Polar 各阶段、短块特殊值与 UCI 无效路径。[6 号 LDPC](https://github.com/Triwalt/srsran-cupy/issues/8) 已由独立 PR 接入并通过本包的 `crc_bits`/`crc_check` 对接 CRC；6 号侧的同输入验证见 [LDPC 测试](../../tests/ldpc/test_public.py)。[9 号联调](../../tests/integration/test_processor_bridges.py)另测公共 CRC16、CRC24A 和 CRC24B。
 
+## UCI 批量处理
+
+当 A ≥ 1013 或同时满足 A ≥ 360、E ≥ 1088 时，每条消息分成两个码块。奇数 A 在首块前补 1 位零，两块等长，各自附加 CRC11。将每条消息的两块排在相邻两行，一次处理 2B 行。每块分配 ⌊E/2⌋ 位，奇数 E 末尾补零。接收时先忽略尾位，再逐块译码和校验。相邻两块的有效标志取逻辑与，拼回消息后去掉首部补位。返回值与输入不共享存储。
+
+CuPy 端按设备、当前流和构造参数复用 CRC 权重（长度不超过 1024）、Polar 排列、数据位置及 SSC 步骤。首用时在当前流上传，只在同一流复用。每线程默认流绕过缓存。模块内部 LRU 总计最多 96 项，持有相应流和只读表，不保留调用方数组。需要提前释放引用时，由维护者在各使用流完成后调用模块内部的 `_arrays._device_table.cache_clear()`，不清空全局内存池。NumPy 路径不建 GPU 表。
+
+[分段测试](../../tests/channel_coding/test_uci_batch.py)独立构造正确及错误 CRC 码块，核对首块、末块、两块同时失败和同批正确消息。[GPU 测试](../../tests/channel_coding/test_cache.py)检查同流复用、跨流隔离和淘汰。共选中 NumPy 13 项、CuPy 14 项，原 9 个方法的 458 条输入保持独立计数。
+
 ## 独立复核
 
 在根目录准备 [Python 3.10 环境](../../README.md)，按可用设备执行。必测项不允许跳过。覆盖、设备检查和三方计时见[统一框架](../../tools/README.md)，本轮实测见[迁移记录](../migration.md)。

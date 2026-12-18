@@ -14,9 +14,10 @@
 | 编号 | 标题 | 状态 | 受影响范围 | 起草人 |
 |---|---|---|---|---|
 | [0000](0000-template.md) | RFC 写作模板 | 模板 | 全部 | Triwalt |
-| [0001](0001-common-interface.md) | 公共接口约定（维度、dtype、位序、显存预算） | 评审中，首批 3、4、7 号已接入 | 1–9 号全部模块 | Triwalt（代拟） |
-| [0002](0002-ci-and-hardware-verification.md) | 分层 GitHub CI 与实验室硬件实机验证方案 | 评审中，Orin 自动回归待启用 | CI / 实机测试 / 全部模块 | Triwalt |
-| [0003](0003-lower-phy-ofdm.md) | 底层 OFDM 调制与解调规范（3 号模块样板） | 评审中（实现已通过 50/50 向量，原版 Orin v2 已复测） | 1、3、4、5、8、9 号 | Triwalt（3 号） |
-| [0004](0004-channel-processors.md) | 共享信道处理器与离线链路 | 草案 | 1–9 号 | 9 号 |
+| [0001](0001-common-interface.md) | 公共接口与边界用例 | 评审中 · [#1](https://github.com/Triwalt/srsran-cupy/issues/1) | 1–9 号 | Triwalt（代拟） |
+| [0002](0002-ci-and-hardware-verification.md) | 分层 CI 与实机验证 | 评审中，1 号同意定稿、待签收 · [#2](https://github.com/Triwalt/srsran-cupy/issues/2) | 全组 | Triwalt |
+| [0003](0003-lower-phy-ofdm.md) | OFDM 模块契约 | 评审中，1 号同意定稿、待签收 · [#5](https://github.com/Triwalt/srsran-cupy/issues/5) | 1、3、4、5、8、9 号 | Triwalt（3 号） |
+| [0004](0004-channel-processors.md) | 共享信道处理器与离线链路 | 评审中 · [#11](https://github.com/Triwalt/srsran-cupy/issues/11) | 1–9 号 | 9 号 |
+| [0005](0005-public-chain-acceptance.md) | 全公共模块端到端集成与验收 | 草案 · [#24](https://github.com/Triwalt/srsran-cupy/issues/24) | 1–9 号 | Triwalt（3 号） |
 
-> 其余模块（2、4、5、6、7、8 号）可参考 [0003](0003-lower-phy-ofdm.md) 和 [0004](0004-channel-processors.md)，从空闲编号（目前为 0005）起补充 RFC，或先在对应模块 Issue 中讨论。
+提请定稿不等于已接受；各项独立表决，不要求其他 RFC 同时结案。请在表内对应讨论中回复“同意范围 / 反例和建议 / 验证记录”。1 号确认后同步修改正文和索引，附决议链接。执行类任务另按验收证据关闭。

@@ -4,7 +4,7 @@
 
 from functools import lru_cache
 
-from ._arrays import array_module, llr_add, rows, xor_reduce
+from ._arrays import array_module, constant_table, llr_add, rows, xor_reduce
 from ._polar_gpu import ssc_decode
 from ._polar_tables import BLOCK_INTERLEAVER, INPUT_INTERLEAVER, MOTHER
 
@@ -90,6 +90,10 @@ def polar_encode_allocated(bits, *, xp=None):
     return result[0] if single else result
 
 
+def _block_indices(size):
+    return BLOCK_INTERLEAVER[size.bit_length() - 1]
+
+
 def polar_rate_match(encoded, k, e, *, n_max=10, ibil=True, xp=None):
     """Apply the standardized block permutation, rate selection and channel interleaver."""
     xp = array_module(xp)
@@ -97,7 +101,7 @@ def polar_rate_match(encoded, k, e, *, n_max=10, ibil=True, xp=None):
     n_size, _, _ = _shape(k, e, n_max)
     if values.shape[-1] != n_size:
         raise ValueError("Encoder input length does not match the selected Polar N")
-    selected = values[:, xp.asarray(BLOCK_INTERLEAVER[n_size.bit_length() - 1])]
+    selected = values[:, constant_table(xp, _block_indices, n_size, dtype=xp.int32)]
     if e < n_size and 16 * k <= 7 * e:
         selected = selected[:, n_size - e:]
     elif e < n_size:
@@ -105,7 +109,7 @@ def polar_rate_match(encoded, k, e, *, n_max=10, ibil=True, xp=None):
     else:
         selected = selected[:, xp.arange(e) % n_size]
     if ibil:
-        indices = _channel_indices(e)
+        indices = constant_table(xp, _channel_indices, e, dtype=xp.int32)
         selected = selected[:, indices]
     return selected[0] if single else selected
 
@@ -126,6 +130,13 @@ def _channel_indices(length):
     return indices
 
 
+def _inverse_channel_indices(length):
+    inverse = [0] * length
+    for output, source in enumerate(_channel_indices(length)):
+        inverse[source] = output
+    return inverse
+
+
 def polar_rate_dematch(llr, k, e, *, n_max=10, ibil=True, xp=None):
     """Undo rate matching, using srsRAN saturation and fixed-bit LLR conventions."""
     xp = array_module(xp)
@@ -134,10 +145,8 @@ def polar_rate_dematch(llr, k, e, *, n_max=10, ibil=True, xp=None):
     if soft.shape[-1] != e:
         raise ValueError("Rate-matched LLR length must equal E")
     if ibil:
-        inverse = [0] * e
-        for output, source in enumerate(_channel_indices(e)):
-            inverse[source] = output
-        soft = soft[:, xp.asarray(inverse, dtype=xp.int32)]
+        inverse = constant_table(xp, _inverse_channel_indices, e, dtype=xp.int32)
+        soft = soft[:, inverse]
     interleaved = xp.zeros((soft.shape[0], n_size), dtype=xp.int8)
     if e < n_size and 16 * k <= 7 * e:
         interleaved[:, n_size - e:] = soft
@@ -151,9 +160,16 @@ def polar_rate_dematch(llr, k, e, *, n_max=10, ibil=True, xp=None):
             prefix = interleaved[:, : part.shape[-1]]
             prefix[...] = llr_add(prefix, part, xp, promote=True)
     result = xp.zeros_like(interleaved)
-    indices = xp.asarray(BLOCK_INTERLEAVER[n_size.bit_length() - 1])
+    indices = constant_table(xp, _block_indices, n_size, dtype=xp.int32)
     result[:, indices] = interleaved
     return result[0] if single else result
+
+
+@lru_cache(maxsize=256)
+def _data_indices(k, e, n_max):
+    _, information, checks = _sets(k, e, n_max)
+    check_set = set(checks)
+    return tuple(index for index in sorted(information) if index not in check_set)
 
 
 def polar_allocate(bits, k, e, *, n_max=10, xp=None):
@@ -162,14 +178,14 @@ def polar_allocate(bits, k, e, *, n_max=10, xp=None):
     values, single = rows(bits, xp, xp.uint8)
     if values.shape[-1] != k:
         raise ValueError("Polar message length must equal K")
-    n_size, information, checks = _sets(k, e, n_max)
+    n_size, _, checks = _sets(k, e, n_max)
     output = xp.zeros((values.shape[0], n_size), dtype=xp.uint8)
-    check_set = set(checks)
-    data = [index for index in sorted(information) if index not in check_set]
-    output[:, xp.asarray(data, dtype=xp.int32)] = values
+    data = constant_table(xp, _data_indices, k, e, n_max, dtype=xp.int32)
+    output[:, data] = values
     for position in checks:
         # Five rotations bring the same register to the output again.
-        terms = [index for index in data if index < position and (position - index) % 5 == 0]
+        terms = [index for index in _data_indices(k, e, n_max)
+                 if index < position and (position - index) % 5 == 0]
         if terms:
             output[:, position] = xor_reduce(output[:, terms], -1, xp)
     return output[0] if single else output
@@ -179,12 +195,11 @@ def polar_deallocate(bits, k, e, *, n_max=10, xp=None):
     """Read K data positions back from the selected subchannels."""
     xp = array_module(xp)
     values, single = rows(bits, xp, xp.uint8)
-    n_size, information, checks = _sets(k, e, n_max)
+    n_size, _, _ = _sets(k, e, n_max)
     if values.shape[-1] != n_size:
         raise ValueError("Polar deallocator input length must equal N")
-    check_set = set(checks)
-    data = [index for index in sorted(information) if index not in check_set]
-    result = values[:, xp.asarray(data, dtype=xp.int32)]
+    data = constant_table(xp, _data_indices, k, e, n_max, dtype=xp.int32)
+    result = values[:, data]
     return result[0] if single else result
 
 def polar_decode_allocated(llr, *, xp=None, information=None):

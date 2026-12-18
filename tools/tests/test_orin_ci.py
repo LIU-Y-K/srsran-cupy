@@ -8,7 +8,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 from ci_summary import publish
-from registry import MODULES
+from registry import MODULES, required_ids
 
 SHA = "a" * 40
 
@@ -87,10 +87,17 @@ def test_missing_gpu_preserves_cpu_verdict(monkeypatch, tmp_path):
     monkeypatch.setattr(orin_ci, "ROOT", tmp_path)
     monkeypatch.setattr(orin_ci, "OUTPUT", out)
     monkeypatch.setattr(orin_ci.subprocess, "check_output", lambda *a, **k: SHA)
-    stats = {"total": 2, "passed": 2}
+    ids = {name: required_ids(ROOT, spec, "numpy") for name, spec in MODULES.items()}
+    full = [node for nodes in ids.values() for node in nodes]
+    monkeypatch.setattr(orin_ci, "required_ids", lambda root, spec, b: required_ids(ROOT, spec, b))
+
+    def stats(nodes):
+        return dict(total=len(nodes), passed=len(nodes), selected=nodes, executed_ids=nodes)
 
     def simulate(log, *args, backend="numpy"):
         if log == "preflight.log":
+            for b in ("numpy", "cupy"):
+                (out / f"pytest-{b}-collection.json").write_text(json.dumps(full))
             return True
         if log == "modules.log":
             run = out / "run"
@@ -100,11 +107,11 @@ def test_missing_gpu_preserves_cpu_verdict(monkeypatch, tmp_path):
                 (run / name).mkdir()
                 (run / name / "results.json").write_text('{"overall":"FAIL"}')
                 cpu = dict(status="PASS", exit_code=0, backend="numpy", module=name,
-                           git_commit=SHA, tests=stats)
+                           git_commit=SHA, tests=stats(ids[name]))
                 (run / name / "numpy.json").write_text(json.dumps(cpu))
             return False
         if backend == "numpy":
-            (out / "pytest-numpy.json").write_text(json.dumps(stats))
+            (out / "pytest-numpy.json").write_text(json.dumps(stats(full)))
             return True
         return False
 

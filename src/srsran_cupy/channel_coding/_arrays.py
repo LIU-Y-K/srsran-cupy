@@ -20,6 +20,22 @@ def rows(values, xp, dtype):
     raise ValueError("Expected one word or a two-dimensional batch of words")
 
 
+@lru_cache(maxsize=96)
+def _device_table(xp, device, stream, build, args, dtype):
+    # Keep the stream alive and reuse async uploads only on their originating stream.
+    return xp.asarray(build(*args), dtype=dtype)
+
+
+def constant_table(xp, build, *args, dtype):
+    """Materialize a private read-only table, never a caller's data."""
+    if xp.__name__ == "cupy":
+        stream = xp.cuda.get_current_stream()
+        # The per-thread default stream has the same handle in different threads.
+        if stream != xp.cuda.Stream.ptds:
+            return _device_table(xp, xp.cuda.runtime.getDevice(), stream, build, args, dtype)
+    return xp.asarray(build(*args), dtype=dtype)
+
+
 @lru_cache(maxsize=1)
 def _xor_kernel(xp):
     return xp.ReductionKernel("T x", "T y", "x", "a ^ b", "y = a", "0", "group7_xor_reduce")

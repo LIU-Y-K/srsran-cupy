@@ -1,6 +1,6 @@
 # RFC 0003: 底层 OFDM 调制与解调规范（3 号模块）
 
-- 状态：**评审中**（纯 CuPy 实现与性能优化已完成，50/50 官方向量与独立单测通过，原版 Orin v2 已复核，待团队评审）
+- 状态：**评审中（1 号同意本范围定稿，待正式签收）**。[评审记录](https://github.com/Triwalt/srsran-cupy/pull/25#issuecomment-7771345867)确认单时隙端口轴、批量波形拼接、归一化、结果所有权和旧接口兼容。只覆盖 OFDM 模块契约与模块验收，不签收整链。
 - 起草人：Triwalt（3 号）
 - 受影响模块：1 号（统一入口）、3 号（本模块）、4 号（参考信号映射）、5 号（信道估计输入网格）、8 号（预编码输出网格）、9 号（PDSCH/PUSCH 链路装配）
 - 评审人：1、4、5、8、9 号模块负责人；合并人：1 号模块负责人
@@ -89,6 +89,11 @@ OFDM 调制与解调处于物理层最底端（对应 srsRAN `phy/lower/modulati
 - **维持逐符号切片拷贝 + 每次调用上传查找表（v1 `d0fd0c7` 做法）**：在 Orin 15 W 下仅 4096 解调每次就重复上传 896 KiB 且调制产生 28 次零碎拷贝，中位耗时 0.87–2.40 ms，慢于原生 C++，已淘汰。
 - **默认强制开启 CUDA Graph**：在桌面实测中收益不稳定且限制固定形状、额外占用缓冲区，改为保留可选接口、默认关闭。
 
-## 6. 待联调
+## 6. 提请定稿的范围与证据
 
-已增加[4 号 PDSCH 导频与 OFDM 的回环](../tests/integration/test_dmrs_ofdm.py)。后续与 4、5、8、9 号核对实际网格顺序与生命周期，保留单端口兼容方法和批接口。
+本次只签收 OFDM 的数学定义、端口与时隙布局、缩放和结果所有权。请 1、4、5、8、9 号在 [#5](https://github.com/Triwalt/srsran-cupy/issues/5) 确认，或给出与调用方不兼容的最小输入。
+
+- [端口测试](../tests/lower_phy/test_public.py)检查单、双端口轴与旧 API 的逐端口输出；[导频回环](../tests/integration/test_dmrs_ofdm.py)检查 4 → 3 的坐标和值；[预编码回环](../tests/integration/test_precoding_layout.py)检查 8 → 3 的复权重和端口布局。
+- [9 号 OfflineSlot](../src/srsran_cupy/channel_processors/offline.py) 在批量入口添加时隙轴，接收端只补一次 `1/N`。`tx_grid` 引用调用者输入，不能当作 OFDM 新分配的结果。
+- [Orin 回归 `0b1aa3f`](https://github.com/Triwalt/srsran-cupy/actions/runs/49760959333) 的 `group3` 为 NumPy 14/14、CuPy 16/16；这是测试项计数，包含两项向量入口，不能再叠加 50 组内部向量。
+- 真实 5 号估计/均衡接入、全公共链路和整链时限留给 [RFC 0005](0005-public-chain-acceptance.md)。传输块能否恢复不能仅凭 OFDM 回环判定。

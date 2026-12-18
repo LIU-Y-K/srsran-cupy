@@ -3,6 +3,8 @@
 
 from functools import lru_cache
 
+from ._arrays import constant_table
+
 
 _SSC_SOURCE = r"""
 extern "C" __global__ void group7_polar_ssc(
@@ -105,7 +107,7 @@ def ssc_decode(values, information, xp):
     output = xp.empty(values.shape, dtype=xp.uint8)
     if batch == 0:
         return output
-    steps = xp.asarray(_steps(size, tuple(sorted(information))), dtype=xp.int32)
+    steps = constant_table(xp, _steps, size, tuple(sorted(information)), dtype=xp.int32)
     _kernel(xp)(
         (batch,), (64,),
         (xp.ascontiguousarray(values), steps, xp.int32(steps.shape[0]), xp.int32(size), output),

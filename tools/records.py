@@ -42,6 +42,12 @@ def provenance(root, spec):
               *(package / "common").rglob("*.py")]
     sources = [*(root / "tests" / spec.folder).rglob("*.py"),
                *(root / "bench" / spec.folder).rglob("*.py")]
+    # Shared tests run once in the full suite. Track their bytes for each declaring module.
+    for name in spec.integration:
+        path = root / "tests" / "integration" / f"{name}.py"
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"Missing or linked integration file: {path}")
+        sources.append(path)
     # Include runtime tables and declared dependencies, excluding separately owned subpackages.
     seen = set()
 
@@ -137,6 +143,7 @@ def summary(directory, results, comparisons):
         rows.append(dict(
             run=directory.name, module=result["module"], status=result["status"],
             requested=result["requested"], backend=result.get("backend"), overall=result.get("overall"),
+            core=metrics.get("core"), added=len(metrics.get("added", [])),
             collected=metrics.get("collected"), deselected=metrics.get("deselected"),
             skipped=metrics.get("skipped"), failed=metrics.get("failed"), errors=metrics.get("errors"),
             xfailed=metrics.get("xfailed"),
@@ -180,6 +187,8 @@ def summary(directory, results, comparisons):
                      f"C++ {pairs.get(r['module'], {}).get('cpp_status', r.get('cpp', '—'))} · "
                      f"阶段保存与重读 {r.get('stages', {}).get('status', '—')}")
         t = r.get("tests", {})
+        if "core" in t:
+            lines.append(f"- 核心 {t['core']}，自动新增 {len(t['added'])} 项。新增 ID 见本端 JSON 的 `tests.added`。")
         if t:
             lines += [f"- {r['module']} / {r['requested']} · 收集 {t['collected']}，排除 {t['deselected']}，"
                       f"选中 {t['total']}，失败 {t['failed']}，错误 {t['errors']}，跳过 {t['skipped']}，"

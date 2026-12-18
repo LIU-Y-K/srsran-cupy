@@ -7,7 +7,7 @@
 ## 1. 目标平台与统一技术约束
 
 - **硬件平台**：NVIDIA Jetson Orin NX 8GB（Ampere `sm_87`，1024 CUDA Cores，8 GB CPU/GPU 共享 LPDDR5 内存）
-公共验收使用 Python 3.10，3.8 仅保留 OFDM 兼容提示。双端接口遵循 [RFC 0001](../rfcs/0001-common-interface.md)。下图为目标链路，当前可复现 3、4、6、7、8、9 号模块及 DMRS 网格与 OFDM 的联调。
+公共验收使用 Python 3.10，3.8 仅保留 OFDM 兼容提示。双端接口遵循 [RFC 0001](../rfcs/0001-common-interface.md)。下图为目标链路，当前可复现 2 至 9 号的模块测试，跨模块验证范围见[联调用例](../tests/integration)。
 - **开源合规**：遵循上游 srsRAN Project 协议采用 **AGPL-3.0**；**严禁**向公开仓库提交未授权材料、实验室私有密钥或个人隐私信息。
 
 ---
@@ -36,9 +36,9 @@ flowchart LR
 flowchart LR
     RX["时域基带样本"] --> G3["3号: OFDM 解调<br/>去CP + FFT + 窗偏/相位补偿"]
     G3 --> RG["频域资源网格<br/>complex64"]
-    G4["4号: DMRS / 低 PAPR 序列参考"] --> G5["5号: 信道与噪声估计、插值、均衡<br/>SISO -> 2x2"]
+    G4["4号: DMRS / 低 PAPR 序列参考"] --> G5["5号: 信道与噪声估计、插值、均衡<br/>SISO / SIMO / MIMO"]
     RG --> G5
-    G8["8号: 变换预编码逆过程/码本协同"] -. 2x2 联合验证 .-> G5
+    G8["8号: 变换预编码逆过程/码本协同"] -. 单层与双层联调 .-> G5
     G5 --> G2["2号: 软解调 LLR 与解扰"]
     G2 --> G6["6号: LDPC 解速率匹配与译码"]
     G6 --> G7["7号: CRC 校验 / UCI Polar 译码"]
@@ -55,13 +55,13 @@ flowchart LR
 | 模块 | 规划目录（`src/srsran_cupy/`） | 对应 srsRAN 入口 | 负责内容 | 主要验收标准 | 关键依赖与联调对象 | 当前状态 |
 |---|---|---|---|---|---|---|
 | **1 号** | `common/` + 顶层入口 | `upper_phy.h` | 整体联调、公共接口、测试框架、缓存管理、Orin 实测与发布 | 统一入口可复跑，维度/类型/位序明确；完成模块接入和 Orin 验证，保存版本、输入哈希、误差及资源记录 | 全模块上游规范（`RFC 0001` / `RFC 0002`） | 公共接口与 CI 方案待定稿 |
-| **2 号** | `modulation/` | `channel_modulation` | 实现调制解调，补充扰码、解扰和比特工具 | 保持已有官方向量及解调测试覆盖；新增扰码具备独立参考，量化和位序正确 | 依赖 4 号 Gold 序列（或内部按同定义对齐）；对接 5、6、8、9 号 | 待接入本仓 |
+| **2 号** | `modulation/` | `channel_modulation` | 实现调制解调，补充扰码、解扰和比特工具 | 保持已有官方向量及解调测试覆盖；新增扰码具备独立参考，量化和位序正确 | 依赖 4 号 Gold 序列（或内部按同定义对齐）；对接 5、6、8、9 号 | 已注册，含[扰码、调制、层映射、均衡和解调联调](../tests/integration/test_modulation_link.py) |
 | **3 号** | `lower_phy/` | `lower/modulation` | FFT/IFFT、CP、相位补偿、资源网格映射与提取 | 官方 DFT/OFDM 向量通过；CP 长度、RE 位置、缩放和采样数量准确 | 对接 4、5、8、9 号频域网格与 1 号统一入口 | v2 原版实测通过，本分支已适配 |
 | **4 号** | `sequences/` | `sequence_generators` | Gold、低 PAPR 序列、DMRS 生成及参考信号映射 | 二进制序列逐比特一致；参考符号、位置、数量、顺序和功率符合参考 | 向 2、5、9 号提供序列与 DMRS 映射 | 已迁移，待作者复核 |
-| **5 号** | `channel_estimation/` | `channel_estimator` / `equalization` | 信道与噪声估计、插值、均衡，先 SISO 再选定 2×2 | 官方估计器用例通过；均衡符号和输出噪声均需验算，不能只看星座图 | 依赖 3 号网格、4 号 DMRS；与 8 号做 2×2 离线联合验证；输出给 2 号解调 | 待接入本仓 |
+| **5 号** | `channel_estimation/` | `channel_estimator` / `equalization` | 信道与噪声估计、插值、均衡，含 SISO、SIMO 和双层 MIMO | 官方估计器用例通过；均衡符号和输出噪声均需验算，不能只看星座图 | 依赖 3 号网格、4 号 DMRS；与 8 号核对层、发送端口和接收端口；输出给 2 号解调 | 已注册，均衡采用官方向量，估计器采用闭环测试 |
 | **6 号** | `channel_coding/ldpc/` | `channel_coding/ldpc` | LDPC、码块分段、速率匹配/反匹配、译码 | BG1/BG2 选定参数通过官方对照；无噪声恢复原比特并通过 CRC | 依赖 7 号公共 CRC；对接 2、9 号 | 已注册，饱和与 HARQ 跨后端边界待复核 |
 | **7 号** | `channel_coding/` | `channel_coding` | 公共 CRC、Polar、交织、短块与 UCI 编码 | CRC 及编解码比特一致；交织、速率匹配和译码分别具备独立验证 | 为 6、9 号提供公共 CRC | 已迁移，待作者复核 |
-| **8 号** | `precoding/` | `generic_functions/precoding` | 层映射、预编码、变换预编码、选定码本 | 层/端口顺序、矩阵方向和归一化正确，与 5 号完成选定 2×2 离线验证 | 与 5 号联合验证 2×2，对接 2、3、9 号 | 已注册，真实 5 号均衡联调待验 |
+| **8 号** | `precoding/` | `generic_functions/precoding` | 层映射、预编码、变换预编码、选定码本 | 层/端口顺序、矩阵方向和归一化正确，与 5 号核对方阵和非方阵预编码 | 与 5 号联调单层和双层，对接 2、3、9 号 | 已注册，含[预编码与 5 号估计、均衡联调](../tests/integration/test_precoding_equalization.py) |
 | **9 号** | `channel_processors/` | `channel_processors` | PDSCH 发送、PUSCH 接收链装配及离线测试对端，配合 1 号联调 | 官方信道向量通过；保存逐阶段结果，无噪声恢复输入比特并通过 CRC，向 1 号提交链路测试入口 | 已使用公共 OFDM、Gold 和 CRC，其余依赖逐项联调 | [离线链路](modules/channel_processors.md)已注册，阶段重读另验 |
 
 ---
@@ -74,9 +74,9 @@ flowchart LR
 - 完成 3 号模块 v2（`9b495c0`）在 Orin NX 上的实机三方复测（CuPy vs NumPy vs srsRAN C++）。
 
 ### Milestone 2（M2）：各核心模块接入与单模块验收
-- 首批由 1 号集中迁入 4、7 号并适配 3 号。2、5、6、8 号后续分别以 PR 接入本仓库 `src/srsran_cupy/` 与 `tests/`。
+- 首批由 1 号集中迁入 4、7 号并适配 3 号。2、5、6、8 号已通过独立 PR 接入，八组均可按[清单](../tools/modules.json)单独调度。
 - 每个模块 PR 自动通过 Layer 1 CPU 官方向量与独立参考测试，并在对应分管 Issue 中贴出 Orin GPU 实测摘要。
-- 5 号与 8 号完成选定 2×2 MIMO 离线联合验证；6 号与 7 号完成码块分段 + CRC 闭环校验。
+- 5 号与 8 号按[八种拓扑](../tools/README.md)验证预编码、估计与均衡。6 号与 7 号完成码块分段 + CRC 闭环校验。
 
 ### Milestone 3（M3）：端到端链路联调与 Orin 实测发布
 - 9 号完成 PDSCH 发送链与 PUSCH 接收链装配，输出逐阶段中间张量核对记录并通过无噪声 CRC 闭环。

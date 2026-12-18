@@ -123,3 +123,12 @@ python -B tools/run_tests.py --modules group9 --backend both --no-bench --check-
    交换估计层序、错误 RNTI、秩亏及 cbf16 舍入后秩亏均有反例。
 
 本实验只覆盖指定的双层下行 QPSK 平坦信道，未覆盖双层 PUSCH、频率选择性信道或 Orin NX。
+
+## RFC 0006 时域装配实验
+
+运行 `python -B -m pytest -q -s tests/integration/test_waveform_link.py`。分别选择 NumPy 和 CuPy。依赖 3 号的 `apply_channel`、5 号逐端口噪声 ZF 和阶段 C 私有收发入口，不扩展公共 API。以下是自建验证，不计入官方向量。
+
+- `_waveform.WaveformSlot.propagate` 处理普通 CP 单时隙，采样率为 N × 15 kHz × 2^μ。发送端含 CP，接收 DFT 仅缩放一次 1/N。发送网格由调用方持有，`WaveformTrace.save` 可将收发网格和两份波形写入新 NPZ。原 `OfflineSlot.roundtrip` 和 `SlotTrace.samples` 保持无损约定。
+- 单层 DL1 和 UL0 各验证无损及延迟 1 点，拦截解调器实参对照 `rx_samples`，并核对 TB、独立 CRC 和文件重读。偏移在 CP 内，未实施同步捕获。
+- 双层 DL 使用两径延迟 0、2，初相 π/2，零 CFO。另注入固定种子 3507 的独立复高斯样本，两个端口时域复方差为 0.002 和 0.008。此处是固定输入回归，不作为按 SNR 扫点的性能结果。分别验证逐样点线性叠加、去 CP 后的噪声 FFT 和有符号频点上的接收网格。
+- 已知模式可传入 [Rx,层,K] 等效频响和 DFT 后的端口复方差。DMRS 模式只给接收网格及正常无线配置，拒绝外部方差，不提供权重、抽头和初相。导频和数据位置分报估计误差。以实际 cbf16 输入独立求逆，比较符号和逐层噪声方差，再核对硬判、TB 与 CRC。当前未为两径估计最大误差设置额外验收阈值。

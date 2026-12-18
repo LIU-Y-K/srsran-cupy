@@ -3,6 +3,7 @@
   "tests/channel_estimation/test_equalization.py::test_boundary_invalid_noise_variance[0.0]",
   "tests/channel_estimation/test_equalization.py::test_boundary_invalid_noise_variance[inf]",
   "tests/channel_estimation/test_equalization.py::test_boundary_invalid_noise_variance[nan]",
+  "tests/channel_estimation/test_equalization.py::test_mimo_2x2_unequal_port_noise_variances",
   "tests/channel_estimation/test_equalization.py::test_mimo_2x2_zf_analytical_closed_loop",
   "tests/channel_estimation/test_equalization.py::test_mmse_multilayer_rejected",
   "tests/channel_estimation/test_equalization.py::test_rfc0001_4d_grid_and_2d_channel",

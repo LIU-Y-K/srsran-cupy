@@ -114,3 +114,42 @@ def test_mmse_multilayer_rejected():
     ch = xp.ones((2, 2, 4), dtype=xp.complex64)
     with pytest.raises(RuntimeError, match="MMSE"):
         ce.equalize(rx, ch, 0.1, algorithm="MMSE")
+
+
+def test_mimo_2x2_unequal_port_noise_variances():
+    """多端口不等功率/不等噪声方差下，2x2 ZF 应按 sum_p |W_{l,p}|^2 * sigma_p^2 输出方差。"""
+    xp = backend.xp
+    rng = np.random.default_rng(35)
+    nof_re = 16
+    H_np = (rng.standard_normal((2, 2, nof_re)) + 1j * rng.standard_normal((2, 2, nof_re))).astype(np.complex64)
+    H_np[0] *= 2.0  # 端口 0 功率高于端口 1
+    for k in range(nof_re):
+        H_np[:, :, k] += np.eye(2, dtype=np.complex64) * 2.5
+
+    rx_np = (rng.standard_normal((2, nof_re)) + 1j * rng.standard_normal((2, nof_re))).astype(np.complex64)
+    nvar_ports = np.array([0.8, 0.05], dtype=np.float32)
+
+    eq_sym, eq_nv = ce.equalize(
+        xp.asarray(rx_np),
+        xp.asarray(H_np),
+        xp.asarray(nvar_ports),
+        algorithm="ZF",
+        tx_scaling=1.5,
+    )
+    eq_nv_h = backend.to_host(eq_nv)
+    H_q = backend.to_host(ce.apply_cbf16(H_np)).astype(np.complex128)
+
+    for k in range(nof_re):
+        W_k = np.linalg.pinv(1.5 * H_q[:, :, k])  # [2, 2]
+        expected_nv = (np.abs(W_k) ** 2) @ nvar_ports.astype(np.float64)
+        np.testing.assert_allclose(eq_nv_h[:, k], expected_nv, rtol=1e-4, atol=1e-5)
+
+    # 任意端口噪声方差无效时应拒绝并输出 inf 方差
+    eq_bad, nv_bad = ce.equalize(
+        xp.asarray(rx_np),
+        xp.asarray(H_np),
+        xp.asarray([0.5, 0.0], dtype=np.float32),
+        algorithm="ZF",
+    )
+    np.testing.assert_array_equal(backend.to_host(eq_bad), np.zeros((2, nof_re), dtype=np.complex64))
+    assert np.all(np.isinf(backend.to_host(nv_bad)))

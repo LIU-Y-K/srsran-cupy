@@ -1,11 +1,14 @@
 """RFC 0006: scalar reference, waveform boundary cases and actual OFDM windows."""
+import ast
 import cmath
+import inspect
 import math
 
 import numpy as np
 import pytest
 
 from srsran_cupy.common.backend import xp, to_host
+from srsran_cupy.lower_phy import channel as channel_module
 from srsran_cupy.lower_phy import (OfdmDemodulator, OfdmModulator, apply_channel,
                                     demodulate_grid, modulate_grid)
 
@@ -186,3 +189,11 @@ def test_slot_noise_replay(rb, size):
     bins = np.arange(-6 * rb, 6 * rb)
     noise_re = np.fft.fft(symbols, axis=1)[:, bins] / size
     np.testing.assert_allclose(to_host(got), grid + noise_re, atol=1e-5, rtol=1e-5)
+
+
+def test_no_cublas_path():
+    # Orin NX can fail to create a cuBLAS handle; keep port mixing elementwise.
+    tree = ast.parse(inspect.getsource(channel_module))
+    banned = {'matmul', 'dot', 'vdot', 'einsum', 'tensordot', 'inner'}
+    assert not [n for n in ast.walk(tree) if isinstance(n, ast.MatMult)
+                or isinstance(n, ast.Attribute) and n.attr in banned]

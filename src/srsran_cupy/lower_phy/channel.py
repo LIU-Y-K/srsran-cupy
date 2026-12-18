@@ -67,7 +67,11 @@ def apply_channel(tx, taps, *, delays, sample_rate_hz, timing_samples=0,
         # Intersect the shifted source with [0,T); never wrap across the edges.
         shift = delay + timing
         start, stop = max(0, shift), min(length, length + shift)
-        rx[:, start:stop] += taps[i] @ tx[:, start - shift:stop - shift]
+        source = tx[:, start - shift:stop - shift]
+        # Orin NX may fail to create a cuBLAS handle (CUBLAS_STATUS_ALLOC_FAILED),
+        # so mix the few ports by broadcasting instead of matmul, as precoding does.
+        for port in range(ports):
+            rx[:, start:stop] += taps[i, :, port, None] * source[port]
 
     # Reducing a large initial phase modulo rounded 2*pi loses precision.
     # Keep it separate so that adding the ramp cannot swallow small increments.

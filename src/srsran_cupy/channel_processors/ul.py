@@ -69,6 +69,11 @@ def validate(cfg):
 
 def pusch_rx(grid,cfg):
     """依次完成接收前端、UCI 解复用及 UL-SCH 译码，保留各阶段数组和诊断信息。"""
+    return _pusch_rx(grid, cfg, allow_empty=False)
+
+
+def _pusch_rx(grid, cfg, *, allow_empty):
+    """上游空接收对照可把全零网格当作完整擦除，公共入口仍严格拒绝。"""
     shape=validate(cfg)
     if not isinstance(grid,cp.ndarray) or grid.dtype!=cp.complex64:
         raise TypeError('PUSCH grid must be complex64 on the selected backend')
@@ -77,7 +82,7 @@ def pusch_rx(grid,cfg):
     # receive 会先检查整个网格的有限性，再提取 RE，避免遗漏未分配区域的非法值。
     from ._ul_front import receive
     from .uci import demux_decode
-    llr,gold,front,radio=receive(grid,cfg)
+    llr,gold,front,radio=receive(grid,cfg,allow_empty=allow_empty)
     qm=QMS[cfg['modulation']]
     total=12*cfg['rb_count']*(cfg['nof_symbols']-len(cfg['dmrs_symbols']))*qm
     if llr.shape!=(total,) or gold.shape!=(total,) or llr.dtype!=cp.int8 or gold.dtype!=cp.uint8:

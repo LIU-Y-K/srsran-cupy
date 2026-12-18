@@ -25,9 +25,10 @@ def test_integration_inventory_and_additions(backend):
     assert "test_equalizer_boundaries" in MODULES["group5"].integration
     assert any(i.endswith("::test_symbol_budget_rejects_inaccurate_estimate_and_solve") for i in ids)
     modules = [i for spec in MODULES.values() for i in required_ids(ROOT, spec, backend)]
+    modules.extend(folder_ids(ROOT, "common", backend))
     extra = f"tests/integration/test_future.py::test_link[{backend}]"
     selected = [*modules, *ids, extra]
-    assert check_selection(ROOT, selected, backend) == dict(core=35, added=[extra], total=36)
+    assert check_selection(ROOT, selected, backend)["integration"] == dict(core=35, added=[extra], total=36)
     stats = dict(selected=selected, executed_ids=selected, passed=len(selected), exit_code=0, problems=[])
     require_complete(stats, selected, ids)
     for changes in [dict(executed_ids=selected[:-1]), dict(skipped=1), dict(failed=1)]:
@@ -39,6 +40,7 @@ def test_integration_inventory_and_additions(backend):
 def test_missing_scenario_fails_even_if_each_file_still_runs(backend):
     ids = folder_ids(ROOT, "integration", backend)
     modules = [i for spec in MODULES.values() for i in required_ids(ROOT, spec, backend)]
+    modules.extend(folder_ids(ROOT, "common", backend))
     for item in ids:
         rest = [i for i in ids if i != item]
         with pytest.raises(ValueError, match="missing core coverage"):

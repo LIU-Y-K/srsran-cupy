@@ -7,7 +7,7 @@ import sys
 
 from ci_summary import publish
 from pytest_gate import Audit, require_complete
-from records import write_json
+from records import common_test_source, write_json
 from registry import MODULES, PYTEST_ONLY, required_ids
 from preflight import check, check_selection
 
@@ -27,12 +27,13 @@ def full_suite(backend, *, snapshot=False):
     if not snapshot:
         check(backend, OUTPUT)
     collected = json.loads((OUTPUT / f"pytest-{backend}-collection.json").read_bytes())
+    source = common_test_source(ROOT, backend)
     audit = Audit()
     marker = "not gpu" if backend == "numpy" else "not cpu"
     code = pytest.main(["-q", "-ra", "-m", marker, "-p", "no:cacheprovider"], plugins=[audit])
-    stats = dict(audit.summary(), exit_code=int(code))
+    stats = dict(audit.summary(), exit_code=int(code), common_source=source)
     try:
-        stats["integration"] = check_selection(ROOT, stats["selected"], backend)
+        stats.update(check_selection(ROOT, stats["selected"], backend))
     finally:
         write_json(OUTPUT / f"pytest-{backend}.json", stats)
     require_complete(stats, collected, collected)

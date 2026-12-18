@@ -9,7 +9,7 @@ $env:SRSRAN_CUPY_BACKEND = 'cupy'
 python -I -B tests/channel_processors/verify.py --output artifacts/group9-gpu
 ```
 
-每次用新目录。退出码 0 表示全部断言、保存和重读通过。失败时保留已写文件，只有完成全部检查才写 summary.json。摘要包含后端和设备、源码与向量清单哈希、各例配置、误差、CRC/UCI 检查和 NPZ 的 SHA-256。每个 NPZ 以阶段名为键，可用 `np.load(path, allow_pickle=False)` 读取。51 例单独统计，另有 pdsch_loop、pusch_loop、cross_loop 三份归档，含 tx_、rx_ 阶段、原始 TB、时域 samples、还原网格和最终 TB。全套单测用 `python -B -m pytest -q tests/channel_processors`，主线 CPU 工作流也可逐个执行五个 test_*.py。
+每次用新目录。退出码 0 表示全部断言、保存和重读通过。失败时保留已写文件，只有完成全部检查才写 summary.json。摘要包含后端和设备、源码与向量清单哈希、各例配置、误差、CRC/UCI 检查和 NPZ 的 SHA-256。每个 NPZ 以阶段名为键，可用 `np.load(path, allow_pickle=False)` 读取。51 例单独统计，另有 pdsch_loop、pusch_loop、cross_loop 三份归档，含 tx_、rx_ 阶段、原始 TB、时域 samples、还原网格和最终 TB。全套单测用 `python -B -m pytest -q tests/channel_processors`，主线 CPU 工作流通过全仓 pytest 收集测试。
 
 ## 1 号可直接调用的接口
 
@@ -29,9 +29,16 @@ python -I -B tests/channel_processors/verify.py --output artifacts/group9-gpu
 ## 验收口径
 
 - [向量清单](../../tests/vectors/channel_processors.json) 固定上游 release_25_10 的两份头文件和两份原始归档。测试按角色和编号读取 183 个 .dat。处理器只接收输入与配置。编码基图及短低 PAPR 表沿用 release_24_10，见 [编码来源](../../src/srsran_cupy/channel_processors/_coding/NOTICE.md) 与 [_ul_front_dmrs.py](../../src/srsran_cupy/channel_processors/_ul_front_dmrs.py)。
-- PDSCH 24 例检查所有端口的非零坐标、其余位置全零、原始和 BF16 兼容网格最大复误差严格小于 √2/256。归档向量统一显式用 I。省略权重时按上游 make_identity 用 I/√L，三个单层例等价，21 个多层例与原始向量幅度不符。不要把两种约定混算。
+- PDSCH 24 例检查所有端口的非零坐标、其余位置全零、原始和 BF16 兼容网格最大复误差严格小于 √2/256。归档向量统一显式用 I。该固定误差界属于原有回归。上游对归一化权重另有比较步骤，见下文。
 - PUSCH 27 例保留原始输入，核对 TB 字节、CRC、HARQ-ACK、CSI1、CSI2 及状态。另用独立位运算复算 TB CRC。浮点估计和量化边缘允许出现后端舍入差别，最终比特仍要求精确相同。
 - 两个同向闭环分别用下行 1、上行 0 的配置与新生成的载荷。第三个按任务单串接 PDSCH TX → 3 号 OFDM 调制 → 离线单位信道 → OFDM 解调 → PUSCH RX。两端共用时频分配、扰码和导频序列，单层 QPSK、无 UCI、无额外预留。直接传递时域样本，保留下行 0 dB 导频与上行 +3 dB 参考的差异。正实数缩放不改变 QPSK 象限。该人工用例只验证指定 1032 比特与 CRC，不能外推高阶 QAM 或真实上下行互通。
+
+## release_25_10 处理器测试语义
+
+选定后端后执行 `python -I -B tests/channel_processors/test_native_processors.py`。以下对照复用原有 51 个配置，不增加官方向量数量，也不改变 `verify.py` 的归档口径。
+
+- [PDSCH 测试](https://github.com/srsran/srsRAN_Project/blob/release_25_10/tests/unittests/phy/upper/channel_processors/pdsch/pdsch_processor_vectortest.cpp) 使用默认 `make_identity` 约定，即 I/√L。24 个配置的端口数 P 等于层数 L。按[网格比较器](https://github.com/srsran/srsRAN_Project/blob/release_25_10/tests/unittests/phy/support/resource_grid_test_doubles.h)的顺序，先将发送网格按实部、虚部分别舍入到 BF16，再乘 √P，逐个非零位置检查复误差严格小于参考幅度的 1/128。√P 只用于比较，不能改写发送网格。若省略这一步，21 个多层例会出现预期的幅度差。另要求所有端口非零坐标精确一致。
+- [PUSCH Zero 测试](https://github.com/srsran/srsRAN_Project/blob/release_25_10/tests/unittests/phy/upper/channel_processors/pusch/pusch_processor_vectortest.cpp) 复用 27 份接收配置。公共 `pusch_rx` 仍拒绝全零网格。私有 `_pusch_rx(..., allow_empty=True)` 仅对严格全零网格在前端按全部擦除处理，保留数据位与 Gold 序列，零 LLR 继续进入 UCI 解复用、短块检测及 UL-SCH 译码。前端 SINR 取负无穷，上游仅要求无穷。该值只用于内存对照，不导出到 JSON。TB CRC 应失败，存在的 HARQ-ACK 和 CSI1 应为 invalid 且比特全 1，缺席字段为空且 unknown。CSI2 同样检查是本仓补充。非空但没有导频能量的网格仍拒绝。
 
 ## 资源与波形
 

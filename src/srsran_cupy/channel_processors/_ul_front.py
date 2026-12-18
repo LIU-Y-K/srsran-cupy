@@ -110,7 +110,7 @@ def _validate(grid, cfg):
         raise ValueError('grid contains nonfinite samples')
 
 
-def receive(grid, cfg):
+def receive(grid, cfg, *, allow_empty=False):
     """返回 (解扰后的 int8 LLR, uint8 Gold, 所选后端阶段数组, JSON 诊断信息)。
 
     数据 RE 保留 UCI 占位和 DC 位置，按符号、子载波、比特顺序展开，比特索引变化最快。
@@ -124,6 +124,19 @@ def receive(grid, cfg):
     ports = cfg['rx_ports']
     rounded = bf16_compatible(grid)
     if not bool(cp.any(cp.abs(rounded[cp.asarray(ports)[:, None], pl[None, :], pk[None, :]]) > 0)):
+        if allow_empty and not bool(cp.any(grid)):
+            # 无参考能量时不能估计信道。每个数据位保留位置、不给置信度，
+            # 后续照常执行 UCI 解复用、短块检测与 UL-SCH 译码。
+            total = int(dl.size) * _QM[cfg['modulation']]
+            llr = cp.zeros(total, dtype=cp.int8)
+            gold = gold_bits((cfg['rnti'] << 15) + cfg['n_id'], total)
+            stages = dict(rx_grid_complex64=grid, rx_grid_bf16=rounded,
+                          rx_data_l=dl, rx_data_k=dk, rx_dmrs_l=pl, rx_dmrs_k=pk,
+                          rx_gold=gold, rx_llr_descrambled=llr)
+            radio = dict(sinr_db=float('-inf'), sinr_valid_re_count=0,
+                         erased_data_re_count=int(dl.size), nof_data_re=int(dl.size),
+                         G=total, rx_observation_valid=False, host_payload_fallback=False)
+            return llr, gold, stages, radio
         raise ValueError('PUSCH has no received DMRS energy')
     stages = {'rx_grid_complex64': grid, 'rx_grid_bf16': rounded,
               'rx_data_l': dl, 'rx_data_k': dk, 'rx_dmrs_l': pl, 'rx_dmrs_k': pk}

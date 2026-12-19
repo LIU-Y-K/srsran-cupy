@@ -264,6 +264,12 @@ def test_rate_match_rejects_buffer_ending_inside_filler_both_backends():
         )
         with pytest.raises(ContractError, match="filler region"):
             ldpc.rate_match(backend.xp.zeros(924, dtype=backend.xp.uint8), metadata)
+        with pytest.raises(ContractError, match="filler region"):
+            ldpc.rate_dematch(
+                backend.xp.zeros(258, dtype=backend.xp.int8),
+                metadata,
+                new_data=True,
+            )
 
 
 def test_rate_dematch_short_buffers_wrap_by_effective_length_both_backends():

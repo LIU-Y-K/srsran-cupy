@@ -132,3 +132,11 @@ python tools/vectors/channel_coding/generate_polar_reference.py "$UPSTREAM"
 ### 后续交付检查
 
 - **2、6、7、9 号**　继续核实速率恢复的 LLR 量化、舍入和饱和约定，另验重复映射和 HARQ。联调只向调制器传递 0/1，短块占位符和 LDPC filler 的处理由各链路另验。
+
+## RFC 0007：从单组逐次记录复算（实验入口）
+
+`python -I -B tools/link_metrics.py quality plan.json samples.jsonl` 只统计一个方向、一个 SNR 的独立 TB；`delivery` 只统计一轮固定到达计划。不运行收发、测量时钟或推断部署期限。两种模式均输出 JSON；分母为零时为 `null`。
+
+- 先冻结计划 `{"count":2,"tb_bits":336}`。样本文件每行一个 JSON 对象，`id` 为 0 至 `count-1`，可乱序，不允许漏记或重复。上游负责逐位对比、输入指纹和实际后端核验；不同配置、失败运行不得混入。
+- `quality` 的完整输出示例为 `{"id":0,"state":"complete","crc_ok":true,"error_bits":1}`，本例为 CRC 误检，算一个错块。无完整输出写 `{"id":1,"state":"missing"}`，计入 BLER 但不进入 BER 分母。两行合计 BLER 为 1，BER 为 1/336。Wilson 区间仅适用于独立样本。
+- `delivery` 计划再给出正整数 `period_ns`、`deadline_ns`。首个计划到达为 0，后续为 `id * period_ns`。每行须给相对同一起点的终态时刻 `end_ns`，丢弃和超时的 `state` 分别为 `dropped`、`timeout`，均不提供 CRC 或错误位数。例：`{"id":1,"state":"dropped","end_ns":1000000}`。响应时延分位数仅含已完成项，超期和按时正确交付以全体到达为分母。按时有效吞吐量包括尾部丢弃及超时结算占用的时间。

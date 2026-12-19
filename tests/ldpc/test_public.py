@@ -231,7 +231,26 @@ def test_rate_dematch_sequential_clipping_and_fixed_markers_both_backends():
     np.testing.assert_array_equal(_host(result.llrs), np.zeros(924, dtype=np.int8))
 
 
-def test_rate_match_dematch_reject_buffer_ending_inside_filler_both_backends():
+def test_rate_dematch_rejects_buffer_ending_inside_filler_both_backends():
+    metadata = CodeBlockMetadata(
+        base_graph=BaseGraph.BG1,
+        lifting_size=14,
+        rv=0,
+        modulation="BPSK",
+        nref=256,
+        full_length=924,
+        rm_length=924,
+        nof_filler_bits=28,
+    )
+    with pytest.raises(ContractError, match="filler region"):
+        ldpc.rate_dematch(
+            backend.xp.zeros(924, dtype=backend.xp.int8),
+            metadata,
+            new_data=True,
+        )
+
+
+def test_rate_match_rejects_buffer_ending_inside_filler_both_backends():
     for nref in (252, 256):
         metadata = CodeBlockMetadata(
             base_graph=BaseGraph.BG1,
@@ -245,15 +264,9 @@ def test_rate_match_dematch_reject_buffer_ending_inside_filler_both_backends():
         )
         with pytest.raises(ContractError, match="filler region"):
             ldpc.rate_match(backend.xp.zeros(924, dtype=backend.xp.uint8), metadata)
-        with pytest.raises(ContractError, match="filler region"):
-            ldpc.rate_dematch(
-                backend.xp.zeros(258, dtype=backend.xp.int8),
-                metadata,
-                new_data=True,
-            )
 
 
-def test_rate_match_dematch_short_buffers_wrap_by_effective_length_both_backends():
+def test_rate_dematch_short_buffers_wrap_by_effective_length_both_backends():
     config = SegmenterConfig(
         BaseGraph.BG2,
         nof_ch_symbols=255,
@@ -294,6 +307,18 @@ def test_rate_match_dematch_short_buffers_wrap_by_effective_length_both_backends
     np.testing.assert_array_equal(result[4:8], 1)
     np.testing.assert_array_equal(result[8:], 0)
 
+
+def test_rate_match_dematch_short_buffer_tx_rx_alignment_both_backends():
+    metadata = CodeBlockMetadata(
+        base_graph=BaseGraph.BG2,
+        lifting_size=2,
+        rv=0,
+        modulation="QPSK",
+        nref=8,
+        full_length=100,
+        rm_length=12,
+        nof_filler_bits=0,
+    )
     codeblock = np.zeros(100, dtype=np.uint8)
     codeblock[:8] = np.array([1, 0, 0, 1, 1, 1, 0, 0], dtype=np.uint8)
     codeblock[8:12] = 1

@@ -132,16 +132,16 @@ def test_two_tap_mimo(cases, known, noisy):
     rx = receive(trace.rx_grid, cfg, **options)
     check_tb(rx, tb)
     r = rx.stages
-    l, k = to_host(r["data_l"]), to_host(r["data_k"])
+    symbols, carriers = to_host(r["data_l"]), to_host(r["data_k"])
     estimated = to_host(r["channel_estimate"])
-    for name, ll, kk in [("pilot", 2, np.arange(288, 312, 2)), ("data", l, k)]:
+    for name, ll, kk in [("pilot", 2, np.arange(288, 312, 2)), ("data", symbols, carriers)]:
         err = np.max(np.abs(estimated[:, :, ll, kk] - truth[:, :, kk]))
         if known:
             assert err <= 4 * np.finfo(np.float32).eps
         print(name, "max channel error", err)
     # 按每 RE 的实际 cbf16 输入求逆，避免把估计误差归入 ZF。
-    h = quantized(estimated[:, :, l, k].transpose(2, 0, 1))
-    y = quantized(to_host(trace.rx_grid)[:, l, k].T)
+    h = quantized(estimated[:, :, symbols, carriers].transpose(2, 0, 1))
+    y = quantized(to_host(trace.rx_grid)[:, symbols, carriers].T)
     inv = np.linalg.inv(h)
     ref = np.einsum("klr,kr->kl", inv, y)
     power = to_host(r["noise_variances"])

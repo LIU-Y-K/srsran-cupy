@@ -92,6 +92,12 @@ SRSRAN_CUPY_BACKEND=numpy python -B -m pytest -q -s tests/integration
 SRSRAN_CUPY_BACKEND=cupy python -B -m pytest -q -s tests/integration
 ```
 
+### 9 号处理器与同向 SISO
+
+9 号的 `source` 指纹包括 2 至 8 号的运行源码与 JSON 表。7 号公共编码单独排除 6 号 LDPC 子包，因此两个依赖都需声明。8 组共享的 [同向 SISO 联调](../tests/integration/test_siso_public.py) 由全仓按目录收集，每个后端只执行一次。当前 37 项属于当次增量，和其他未评审新增项一样，不自动进入长期核心。单跑 9 号模块不覆盖这批联调负例。
+
+PDSCH 1 和 PUSCH 0 分别覆盖两条单层 QPSK 同向闭环。核对公共调用、不同载荷连续执行、TB 和独立 CRC，并验证异常传播、译码位翻转、均衡输出擦除及错误 RNTI。公共译码未收敛时，先读 `syndrome_weight_available`，不可将未知的 `syndrome_weight` 计为零。逐例按处理器诊断区分公共译码、公共反匹配和兼容路径。无噪声闭环通过不能外推到加噪译码。
+
 9 号注册首验与 Orin 专项都要执行 `--check-stages`。每端由原始 `verify.py` 落盘并重读 2,939 个官方阶段数组及三个闭环，逐一核对形状、类型、字节与文件哈希。日常回归仍跑 86 项并标 `not_run`，不能用过去的首验替代本次重读。8 号所用 ZF 是组内参考，9 号只有部分调用使用其他公共模块。真实跨组结论只覆盖实际直接调用的接口。
 
 ## 计时、传输和资源

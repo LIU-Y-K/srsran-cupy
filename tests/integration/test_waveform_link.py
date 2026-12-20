@@ -68,6 +68,29 @@ def test_waveform_siso(cases, down, monkeypatch, tmp_path):
         trace.save(path)
 
 
+@pytest.mark.parametrize("down", [True, False], ids=["dl", "ul"])
+@pytest.mark.parametrize("cfo", [-50, 50])
+def test_carrier_offset(cases, down, cfo):
+    cfg = cases("pdsch" if down else "pusch", int(down))[0]
+    tb = np.random.default_rng(2403).integers(256, size=cfg["tbs_bits"] // 8, dtype=np.uint8)
+    tx = (sch.pdsch_tx if down else sch.pusch_tx_offline)(xp.asarray(tb), cfg)
+    n = 512 if down else 4096
+    slot = WaveformSlot(0, cfg["grid_n_rb"], n)
+    trace = slot.propagate(tx.grid, xp.ones((1, 1, 1), xp.complex64),
+                           delays=[0], slot_idx=cfg["slot_index"], cfo_hz=cfo)
+    # 从第一个 CP 样点连续计时，不在符号边界重置相位。
+    t = np.arange(15 * n) / (15000 * n)
+    expected = to_host(trace.tx_samples) * np.exp(2j * np.pi * cfo * t)
+    np.testing.assert_allclose(to_host(trace.rx_samples), expected, rtol=1e-6, atol=1e-6)
+    lengths = np.tile([40] + [36] * 6, 2) * (n // 512)
+    starts = np.cumsum(n + lengths) - n
+    fft = np.fft.fft(expected[:, starts[:, None] + np.arange(n)], axis=-1) / n
+    half = cfg["grid_n_rb"] * 6
+    np.testing.assert_allclose(to_host(trace.rx_grid), fft[:, :, np.arange(-half, half)],
+                               rtol=1e-5, atol=1e-5)
+    check_tb((sch.pdsch_rx_offline if down else sch.pusch_rx)(trace.rx_grid, cfg), tb)
+
+
 @pytest.mark.parametrize("known", [True, False], ids=["known", "dmrs"])
 @pytest.mark.parametrize("noisy", [False, True], ids=["clean", "unequal"])
 def test_two_tap_mimo(cases, known, noisy):
@@ -124,6 +147,12 @@ def test_two_tap_mimo(cases, known, noisy):
     power = to_host(r["noise_variances"])
     if known and noisy:
         np.testing.assert_array_equal(power, var/512)
+        for invalid in ([0, 1], [1, -1], [1, np.inf], [np.nan, 1]):
+            with pytest.raises(ValueError, match="invalid channel estimate or port noise"):
+                receive(trace.rx_grid, cfg, effective=options["effective"],
+                        port_variance=xp.asarray(invalid, xp.float32))
+        with pytest.raises(ValueError, match="invalid shape"):
+            receive(trace.rx_grid, cfg, effective=options["effective"][:, :, :-1])
     variance = np.abs(inv)**2 @ power
     np.testing.assert_allclose(to_host(r["equalized_symbols"]), ref.ravel(), atol=1e-6, rtol=0)
     np.testing.assert_allclose(to_host(r["equalized_variance"]), variance.ravel(), atol=0, rtol=1e-6)

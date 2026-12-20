@@ -130,5 +130,6 @@ python -B tools/run_tests.py --modules group9 --backend both --no-bench --check-
 
 - `_waveform.WaveformSlot.propagate` 处理普通 CP 单时隙，采样率为 N × 15 kHz × 2^μ。发送端含 CP，接收 DFT 仅缩放一次 1/N。发送网格由调用方持有，`WaveformTrace.save` 可将收发网格和两份波形写入新 NPZ。原 `OfflineSlot.roundtrip` 和 `SlotTrace.samples` 保持无损约定。
 - 单层 DL1 和 UL0 各验证无损及延迟 1 点，拦截解调器实参对照 `rx_samples`，并核对 TB、独立 CRC 和文件重读。偏移在 CP 内，未实施同步捕获。
+- 两方向另测 ±50 Hz 频偏。从第一个 CP 样点起连续旋转，用独立 NumPy 参考去 CP、FFT 并检查接收网格，再验证 TB 和 CRC。未将频偏传给解码器，这两个固定点不能确定频偏捕获范围。
 - 双层 DL 使用两径延迟 0、2，初相 π/2，零 CFO。另注入固定种子 3507 的独立复高斯样本，两个端口时域复方差为 0.002 和 0.008。此处是固定输入回归，不作为按 SNR 扫点的性能结果。分别验证逐样点线性叠加、去 CP 后的噪声 FFT 和有符号频点上的接收网格。
 - 已知模式可传入 [Rx,层,K] 等效频响和 DFT 后的端口复方差。DMRS 模式只给接收网格及正常无线配置，拒绝外部方差，不提供权重、抽头和初相。导频和数据位置分报估计误差。以实际 cbf16 输入独立求逆，比较符号和逐层噪声方差，再核对硬判、TB 与 CRC。当前未为两径估计最大误差设置额外验收阈值。

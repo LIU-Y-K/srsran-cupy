@@ -1,6 +1,6 @@
 # 统一验证框架
 
-从公共仓库根目录运行。依赖见 [README](../README.md)，公共环境用 Python 3.10。运行前激活对应环境。根目录有 `.venv/bin/activate` 时 worker 会再次激活它以保留设备库设置。板上用现有虚拟环境，源码另行干净检出。无需成员个人目录。
+从公共仓库根目录运行。依赖见 [README](../README.md)，公共环境用 Python 3.10。运行前激活对应环境。根目录有 `.venv/bin/activate` 时 worker 会再次激活它以保留设备库设置。板上使用经过验证的 Jetson 官方配套 CUDA 12.6 虚拟环境，源码另行干净检出。实际依赖、库来源与预验流程见 [Orin CI 运行环境基线](../docs/ci-self-hosted-setup.md#orin-运行环境基线)。无需成员个人目录。
 
 ```bash
 SRSRAN_CUPY_BACKEND=numpy python -m pytest -q -ra -m 'not gpu'
@@ -38,18 +38,20 @@ SRSRAN_UPSTREAM_ROOT="$UPSTREAM" python -B tools/run_tests.py --modules group3 -
 
 Python 3.11 起，`IntEnum` 的默认字符串变为整数。[公共 pytest 配置](../tests/conftest.py)为 2 号的 `ModulationScheme` 和 6 号的 `BaseGraph` 保留 Python 3.10 的自动参数名，例如 `ModulationScheme.PI_2_BPSK` 和 `BaseGraph.BG1`。显式 ID 优先，其他枚举及普通整数沿用 pytest 默认规则。收集和执行均按完整 ID 精确核对。
 
-模块 JSON 的 `tests.core` 是核心数量，`tests.added` 列出新增 ID，`tests.selected` 与 `tests.executed_ids` 分别记录选中与实际执行 ID。CSV 和 Markdown 报告列明新增数量，Orin 公开摘要只发布计数。下表列核心数。以 #22 为例，2 号两端新增 4 项非法配置、3 项全长扰码、1 项 LLR 舍入，CuPy 另增 3 项缓冲区复用。实际选中 1,682 / 1,691。
+模块 JSON 的 `tests.core` 是核心数量，`tests.added` 列出新增 ID，`tests.selected` 与 `tests.executed_ids` 分别记录选中与实际执行 ID。CSV 和 Markdown 报告列明新增数量，Orin 公开摘要只发布计数。下表列核心数。2 号核心已包含 #22 的 4 项 Gold 非法配置、3 项全长扰码和 1 项 LLR 半整数取偶，CuPy 另含 3 项缓冲区复用。取偶用例保护当前行为，[#1 D2](../rfcs/0001-common-interface.md) 仍待定稿。若后续改变规则，需随实现一起评审用例和核心清单。
 
 | 模块 | 核心 NumPy / CuPy | 另核对的内部覆盖 | 计时 |
 |---|---|---|---|
-| group2 | 1,674 / 1,680 | 10 组调制及同输入 ci8 重建、12 组软硬解调、48 项异常边界，CuPy 另有 6 项 GPU 核对照 | 暂无 |
-| group3 | 14 / 16 | 调制和解调各 25 组，按原编号、长度及误差判据 | 单端口两档 FFT 共 4 项，A/B 套件单独运行 |
+| group2 | 1,682 / 1,691 | 10 组调制及同输入 ci8 重建、12 组软硬解调、48 项异常边界，CuPy 另有 6 项 GPU 核对照 | 暂无 |
+| group3 | 53 / 55 | 调制和解调各 25 组，按原编号、长度及误差判据 | 单端口两档 FFT 共 4 项，A/B 套件单独运行 |
 | group4 | 748 / 514 | 458 DMRS、118 低 PAPR、60 Gold，检查集合及信道计数 | 9 项，PBCH、低 PAPR、Gold |
-| group5 | 136 / 136 | 72 组均衡符号与噪声数值对照、54 组不支持配置的拒绝断言、8 项功能和边界、2 项估计闭环 | 暂无 |
-| group6 | 363 / 363 | Encoder 1020 消息、Segmenter TX/RX 各 11、Rate matcher 75 次输入、Decoder 4400 次及边界 204 次 | 6 项，编码/匹配/译码的单条与批量 |
+| group5 | 137 / 137 | 72 组均衡符号与噪声数值对照、54 组不支持配置的拒绝断言、9 项功能和边界、2 项估计闭环 | 暂无 |
+| group6 | 366 / 366 | Encoder 1020 消息、Segmenter TX/RX 各 11、Rate matcher 75 次输入、Decoder 4400 次及边界 204 次 | 6 项，编码/匹配/译码的单条与批量 |
 | group7 | 13 / 14 | 9 个 unittest 方法中的 458 次循环与输入摘要，另加公共调用、3 项分段和 1 项 GPU 缓存测试 | 16 项 UCI 编码与译码 |
 | group8 | 53 / 53 | 1,001 份文件，53 组变换、288 组 TPMI 和 576 次秩检查、70 组解调输入、45 组参考 ZF、12 项 2×2 | 暂无 |
 | group9 | 86 / 86 | PDSCH 24、PUSCH 27、两个同向闭环和一个人工跨向闭环 | 暂无 |
+
+3 号的 [NumPy](coverage/lower_phy-numpy.json) 和 [CuPy](coverage/lower_phy-cupy.json) 核心均包含 [时域信道测试](../tests/lower_phy/test_channel.py) 的 38 项确定性用例和 1 项禁止引入 cuBLAS 调用的源码检查。CuPy 另有 2 项 OFDM 专项，检查预热后的查表上传和流间工作区隔离。
 
 2 号的[适配器](adapters/modulation.py)将 80 个实际 `case` 参数与用例 ID 一一对应，按两份官方参数头核对编号、符号数、调制方式和每符号比特数，复核两份归档内 68 个文件的名称和长度。调制符号逐字节比较，ci8 重建最大绝对误差小于 `1e-5`，软比特和两种硬判决均要求零差异。NumPy 路径直接使用 4 号 Gold，来源指纹包含 4 号实现。
 
@@ -132,3 +134,11 @@ python tools/vectors/channel_coding/generate_polar_reference.py "$UPSTREAM"
 ### 后续交付检查
 
 - **2、6、7、9 号**　继续核实速率恢复的 LLR 量化、舍入和饱和约定，另验重复映射和 HARQ。联调只向调制器传递 0/1，短块占位符和 LDPC filler 的处理由各链路另验。
+
+## RFC 0007：从单组逐次记录复算（实验入口）
+
+`python -I -B tools/link_metrics.py quality plan.json samples.jsonl` 只统计一个方向、一个 SNR 的独立 TB；`delivery` 只统计一轮固定到达计划。不运行收发、测量时钟或推断部署期限。两种模式均输出 JSON；分母为零时为 `null`。
+
+- 先冻结计划 `{"count":2,"tb_bits":336}`。样本文件每行一个 JSON 对象，`id` 为 0 至 `count-1`，可乱序，不允许漏记或重复。上游负责逐位对比、输入指纹和实际后端核验；不同配置、失败运行不得混入。
+- `quality` 的完整输出示例为 `{"id":0,"state":"complete","crc_ok":true,"error_bits":1}`，本例为 CRC 误检，算一个错块。无完整输出写 `{"id":1,"state":"missing"}`，计入 BLER 但不进入 BER 分母。两行合计 BLER 为 1，BER 为 1/336。Wilson 区间仅适用于独立样本。
+- `delivery` 计划再给出正整数 `period_ns`、`deadline_ns`。首个计划到达为 0，后续为 `id * period_ns`。每行须给相对同一起点的终态时刻 `end_ns`，丢弃和超时的 `state` 分别为 `dropped`、`timeout`，均不提供 CRC 或错误位数。例：`{"id":1,"state":"dropped","end_ns":1000000}`。响应时延分位数仅含已完成项，超期和按时正确交付以全体到达为分母。按时有效吞吐量包括尾部丢弃及超时结算占用的时间。

@@ -18,6 +18,12 @@
 公共 LLR 为 `int8`，正值倾向 bit 0，负值倾向 bit 1，0 未知，有限范围
 `[-120,120]`，`±127` 表示固定 bit；内部可用更宽整数计算。
 
+filler 生命周期按阶段约定：`segment_tx()` 保留 254 标记；`encode()` 接受
+0/1/254 并把 filler 当已知零参与校验生成，输出码字只含 0/1；
+`rate_match()` 按 `nof_filler_bits` 推导的位置跳过 filler，不要求码字数组
+继续携带 254；`rate_dematch()` 在相同位置输出 +127 固定约束；`decode()`
+按上游规则将输入软值统一限幅到 ±64，filler 数量只限定有效信息位范围。
+
 ## 公共入口
 
 ```python
@@ -54,6 +60,10 @@ ldpc.decode_batch(codeword_llrs, config)
 - GPU 数组保留在设备上；输入可以是主机数组或所选后端的数组。
 - TB/CB CRC 调用 7号 `crc_bits`；本模块不复制生产 CRC。
 - 静态基图、shift 和节点索引按 BG/Zc 私有缓存；未验证多设备并发。
+- 6 号同意整链常驻目标 2 GB，不按模块平分。NumPy 只按元数据键保留 HARQ
+  软缓冲；CuPy 还按 `(BG,Zc)` 缓存图、节点和 shift。`clear_cache()` 会
+  清空 HARQ；CuPy 同时释放图与索引，但不清理公共 CUDA 内存池，也没有单独
+  释放静态表的公共入口。只读基图源表是进程级 LRU，常驻大小有界。
 - 与 srsRAN `release_25_10` 的 `allot_llrs()` 一致：首次映射复制 LLR，
   之后每次绕回或 HARQ 写回都执行一次饱和加法，有限结果裁剪到
   `[-120,120]`。±127 按标量 `log_likelihood_ratio` 规则处理：相反符号
@@ -61,8 +71,10 @@ ldpc.decode_batch(codeword_llrs, config)
 - 6 号确认 D2 采用逐次写回饱和约定：对每个观测先应用固定标记规则，
   普通有限值按观测顺序逐次裁剪到 `[-120,120]`，不改为整段宽累加后只裁剪
   一次。因此 `[100,100,-100]` 在同传输重复映射和三次 HARQ 写回中均为 20。
-- `rate_dematch()` 拒绝使循环缓冲区终止于 filler 区域内部的 `Nref`
-  配置，避免无法推进的映射循环；位于 filler 之前的截断仍按正常循环处理。
+- `rate_match()` 与 `rate_dematch()` 使用同一有效 `Nref` 校验：拒绝终止于
+  filler 区域内部的配置，避免无法推进的映射循环。位于 filler 之前或无
+  filler 的短缓冲区在收发两端都按实际 `buffer_length` 分段绕回，确保同一
+  元数据生成对应的速率匹配与恢复位置。
 - CuPy 的批量译码使用单个融合核完成全部层迭代与收敛检查；编码尾部校验行
   批量计算，避免按校验行逐次发射小算子。
 - 译码初始化按 srsRAN `release_25_10` 将输入软值截到 `[-64,64]`，因此
@@ -76,7 +88,11 @@ ldpc.decode_batch(codeword_llrs, config)
   `crc_ok` 保留为 `None`；需要 CRC 结论时由调用方对返回比特调用 7号公共
   CRC 接口。
 - HARQ 重传通过 `new_data=False` 对同一元数据键的私有缓冲做饱和合并；
-  `clear_cache()` 释放该状态，不清理公共 CUDA 内存池。
+  `new_data=True` 只用本次数据重建该键。当前键包含 BG、Zc、RV、调制、
+  Nref、full_length 和 cw_offset，因此不同 RV 或这些配置会使用独立状态，
+  不跨 RV 自动合并。缓存保存的是输出副本；返回给调用方的 LLR 数组不会因
+  后续调用被改写。`segment_rx()` 返回输入切片的视图，长期保留或修改前应
+  复制；其他数组入口返回本次调用独立数组或共享本次批量输出的切片。
 
 ## 独立参考与测试
 

@@ -88,7 +88,6 @@ def test_pending_and_registered_gate(backend, monkeypatch):
     monkeypatch.setattr(preflight, "PYTEST_ONLY", pending)
     ids = [i for spec in specs.values() for i in required_ids(ROOT, spec, backend)]
     ids.extend(folder_ids(ROOT, "integration", backend))
-    ids.append("tests/integration/test_siso_public.py::test_link")
     ids.extend(folder_ids(ROOT, "common", backend))
     with pytest.raises(ValueError, match="pytest-only"):
         preflight.check_selection(ROOT, ids, backend)

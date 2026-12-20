@@ -82,5 +82,7 @@
   "tests/integration/test_siso_public.py::test_recovery_checks_absolute_sum_before_combining[observations2-True]",
   "tests/integration/test_siso_public.py::test_siso_no_private_coding[pdsch]",
   "tests/integration/test_siso_public.py::test_siso_no_private_coding[pusch]",
-  "tests/integration/test_siso_public.py::test_weight_adapter_is_plain_transpose"
+  "tests/integration/test_siso_public.py::test_weight_adapter_is_plain_transpose",
+  "tests/integration/test_waveform_link.py::test_waveform_siso[False]",
+  "tests/integration/test_waveform_link.py::test_waveform_siso[True]"
 ]

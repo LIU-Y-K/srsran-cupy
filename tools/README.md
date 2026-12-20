@@ -34,7 +34,7 @@ SRSRAN_UPSTREAM_ROOT="$UPSTREAM" python -B tools/run_tests.py --modules group3 -
 
 私有 `pytest-<后端>.json` 中的 `common` 记录核心数、新增 ID 和总数。`common_source` 记录公共测试 Python 文件、`tests/conftest.py` 和本端清单的文件哈希与整体 SHA-256。文件指纹可追溯同名用例的内容变化，断言是否弱化仍需审查。提升核心时按后端核对完整 ID，保留原项，排序去重，并同步审阅 [registry.py](registry.py) 中以换行连接 ID 后计算的 SHA-256 及自测。主机另行按 Git 历史校验，见[部署说明](../docs/ci-self-hosted-setup.md)。
 
-[NumPy 联调核心](coverage/integration-numpy.json)与[CuPy 联调核心](coverage/integration-cupy.json)各含 84 项，保留原 35 项，加入 37 项同向 SISO 和 12 项双层 PDSCH。两端预检核对完整 ID 清单的 SHA-256，提升核心时同步更新 registry.py 和联调自测。按 `tests/integration/` 目录选取完整 node ID，包含参数化拓扑、算法、调制方式及无联调标记的判据自测。各模块的 `source.files` 和 `source.sha256` 包含本组声明的联调文件内容。即使多个组引用同一文件，用例也只在全仓计一次。`pytest-<后端>.json` 的 `integration` 记录核心数、新增 ID 与总数。评审提升核心时要核对两端清单及对应指纹，保留历史 ID。未经评审的新增项只影响当次覆盖。
+[NumPy 联调核心](coverage/integration-numpy.json)与[CuPy 联调核心](coverage/integration-cupy.json)各含 86 项，保留原 35 项、37 项同向 SISO 和 12 项双层 PDSCH，新增上下行 [test_waveform_siso](../tests/integration/test_waveform_link.py) 两项。两项均检查延迟 1 个样点时收发波形不同，且解调器实际输入逐值等于 `rx_samples`。两端预检核对完整 ID 清单的 SHA-256，提升核心时同步更新 registry.py 和联调自测。按 `tests/integration/` 目录选取完整 node ID，包含参数化拓扑、算法、调制方式及无联调标记的判据自测。各模块的 `source.files` 和 `source.sha256` 包含本组声明的联调文件内容。即使多个组引用同一文件，用例也只在全仓计一次。`pytest-<后端>.json` 的 `integration` 记录核心数、新增 ID 与总数。评审提升核心时要核对两端清单及对应指纹，保留历史 ID。未经评审的新增项只影响当次覆盖。
 
 Python 3.11 起，`IntEnum` 的默认字符串变为整数。[公共 pytest 配置](../tests/conftest.py)为 2 号的 `ModulationScheme` 和 6 号的 `BaseGraph` 保留 Python 3.10 的自动参数名，例如 `ModulationScheme.PI_2_BPSK` 和 `BaseGraph.BG1`。显式 ID 优先，其他枚举及普通整数沿用 pytest 默认规则。收集和执行均按完整 ID 精确核对。
 

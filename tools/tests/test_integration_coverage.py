@@ -21,7 +21,7 @@ def test_integration_inventory_and_additions(backend):
     # Shallow CPU checkouts have no parent tree. Review changes to this fingerprint
     # with the inventories. The independent host also checks earlier revisions.
     assert hashlib.sha256("\n".join(ids).encode()).hexdigest() == (
-        "06877539c43884df5a237542430757f49bceff41dac2d513a93590980256a215"
+        "e593be4426522c9a7c102985026a6b4ae5299db93e10b6dc4f8faf6948bd1aa6"
     )
     assert sum(i.startswith("tests/integration/test_equalizer_boundaries.py::") for i in ids) == 8
     assert "test_equalizer_boundaries" in MODULES["group5"].integration
@@ -35,11 +35,13 @@ def test_integration_inventory_and_additions(backend):
     assert bridge in ids
     assert sum(i.startswith("tests/integration/test_siso_public.py::") for i in ids) == 37
     assert sum(i.startswith("tests/integration/test_pdsch_mimo.py::") for i in ids) == 12
+    waveform = "tests/integration/test_waveform_link.py::test_waveform_siso"
+    assert {i for i in ids if i.startswith(waveform)} == {f"{waveform}[True]", f"{waveform}[False]"}
     selected = [*modules, *ids, extra]
     with pytest.raises(ValueError, match="duplicate"):
         check_selection(ROOT, [*selected, bridge], backend)
     assert check_selection(ROOT, selected, backend)["integration"] == dict(
-        core=84, added=[extra], total=85
+        core=86, added=[extra], total=87
     )
     stats = dict(selected=selected, executed_ids=selected, passed=len(selected), exit_code=0, problems=[])
     require_complete(stats, selected, ids)
@@ -72,7 +74,8 @@ def test_shared_inventory_cannot_shrink(backend, tmp_path):
     modules.extend(folder_ids(ROOT, "common", backend))
     path = tmp_path / "tools/coverage" / f"integration-{backend}.json"
     path.parent.mkdir(parents=True)
-    for name, keep in (("siso_public", 1), ("siso_public", 0), ("pdsch_mimo", 0)):
+    for name, keep in (("siso_public", 1), ("siso_public", 0), ("pdsch_mimo", 0),
+                       ("waveform_link", 1), ("waveform_link", 0)):
         cases = [i for i in ids if i.startswith(f"tests/integration/test_{name}.py::")]
         reduced = sorted(set(ids) - set(cases[keep:]))
         with pytest.raises(ValueError, match="missing core coverage"):

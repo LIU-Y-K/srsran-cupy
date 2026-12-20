@@ -27,7 +27,7 @@ def _array(value, shape, dtype, name):
     return value
 
 
-def receive(grid, cfg, *, effective=None, noise_floor=0.125):
+def receive(grid, cfg, *, effective=None, noise_floor=0.125, port_variance=None):
     """Decode a two-Rx/two-layer type-1 ports-0/1 PDSCH experiment.
 
     Both modes use module 5 ZF and module 8 layer demapping. Symbols and
@@ -58,14 +58,19 @@ def receive(grid, cfg, *, effective=None, noise_floor=0.125):
     # 和发送端一样将 ReservedRE 转成字典，计算 G 时仍使用实际层数。
     plan = plan_resources(dict(asdict(geometry), nof_layers=actual.nof_layers))
     if effective is not None:
-        _array(effective, (2, 2), xp.complex64, 'effective')
+        # 已知信道对照可以逐子载波给出静态频响，噪声使用 DFT 后的复方差。
+        dims = (2, 2, shape[2]) if getattr(effective, 'ndim', 0) == 3 else (2, 2)
+        _array(effective, dims, xp.complex64, 'effective')
         if not bool(xp.all(xp.isfinite(effective))):
             raise ValueError('effective channel must be finite')
-        channel = xp.broadcast_to(effective[:, :, None, None], (2, 2, *shape[1:])).copy()
-        noise = xp.full(2, noise_floor, dtype=xp.float32)
+        channel = xp.broadcast_to(effective.reshape(2, 2, 1, -1), (2, 2, *shape[1:])).copy()
+        noise = (xp.full(2, noise_floor, dtype=xp.float32) if port_variance is None
+                 else _array(port_variance, (2,), xp.float32, 'port variance').copy())
         front = {}
         mode = 'known effective channel'
     else:
+        if port_variance is not None:
+            raise ValueError('DMRS mode estimates its own port noise')
         pilots = generate_dmrs(cfg).value
         _array(pilots, (2 * plan.dmrs_l.size,), xp.complex64, 'DMRS reference')
         pilots = pilots.reshape(2, len(cfg['dmrs_symbols']), 6 * cfg['rb_count'])

@@ -15,12 +15,9 @@ from records import common_test_source
 from registry import MODULES, folder_ids, required_ids, review_folder
 
 
-SISO = "tests/integration/test_siso_public.py::test_link"
-
-
 def other_ids(backend):
     ids = [i for spec in MODULES.values() for i in required_ids(ROOT, spec, backend)]
-    return ids + [SISO] + folder_ids(ROOT, "integration", backend)
+    return ids + folder_ids(ROOT, "integration", backend)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -31,7 +28,7 @@ def test_common_selection_and_execution(backend):
     selected = other_ids(backend) + core + added
     report = check_selection(ROOT, selected, backend)
     assert report["common"] == dict(core=6, added=sorted(added), total=8)
-    assert report["integration"]["added"] == [SISO]
+    assert report["integration"]["added"] == []
     stats = dict(selected=selected, executed_ids=selected, passed=len(selected), exit_code=0, problems=[])
     require_complete(stats, selected, core)
     for change in (dict(executed_ids=selected[:-1]), dict(executed_ids=selected[:-2] + added[::-1]),

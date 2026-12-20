@@ -34,7 +34,7 @@ SRSRAN_UPSTREAM_ROOT="$UPSTREAM" python -B tools/run_tests.py --modules group3 -
 
 私有 `pytest-<后端>.json` 中的 `common` 记录核心数、新增 ID 和总数。`common_source` 记录公共测试 Python 文件、`tests/conftest.py` 和本端清单的文件哈希与整体 SHA-256。文件指纹可追溯同名用例的内容变化，断言是否弱化仍需审查。提升核心时按后端核对完整 ID，保留原项，排序去重，并同步审阅 [registry.py](registry.py) 中以换行连接 ID 后计算的 SHA-256 及自测。主机另行按 Git 历史校验，见[部署说明](../docs/ci-self-hosted-setup.md)。
 
-[NumPy 联调核心](coverage/integration-numpy.json)与[CuPy 联调核心](coverage/integration-cupy.json)各含 35 项。按 `tests/integration/` 目录选取完整 node ID，包含参数化拓扑、算法、调制方式及无联调标记的判据自测。各模块的 `source.files` 和 `source.sha256` 包含本组声明的联调文件内容。即使多个组引用同一文件，用例也只在全仓计一次。`pytest-<后端>.json` 的 `integration` 记录核心数、新增 ID 与总数。评审提升核心时要核对两端清单及对应指纹，保留历史 ID。未经评审的新增项只影响当次覆盖。
+[NumPy 联调核心](coverage/integration-numpy.json)与[CuPy 联调核心](coverage/integration-cupy.json)各含 84 项，保留原 35 项，加入 37 项同向 SISO 和 12 项双层 PDSCH。两端预检核对完整 ID 清单的 SHA-256，提升核心时同步更新 registry.py 和联调自测。按 `tests/integration/` 目录选取完整 node ID，包含参数化拓扑、算法、调制方式及无联调标记的判据自测。各模块的 `source.files` 和 `source.sha256` 包含本组声明的联调文件内容。即使多个组引用同一文件，用例也只在全仓计一次。`pytest-<后端>.json` 的 `integration` 记录核心数、新增 ID 与总数。评审提升核心时要核对两端清单及对应指纹，保留历史 ID。未经评审的新增项只影响当次覆盖。
 
 Python 3.11 起，`IntEnum` 的默认字符串变为整数。[公共 pytest 配置](../tests/conftest.py)为 2 号的 `ModulationScheme` 和 6 号的 `BaseGraph` 保留 Python 3.10 的自动参数名，例如 `ModulationScheme.PI_2_BPSK` 和 `BaseGraph.BG1`。显式 ID 优先，其他枚举及普通整数沿用 pytest 默认规则。收集和执行均按完整 ID 精确核对。
 
@@ -94,7 +94,7 @@ SRSRAN_CUPY_BACKEND=cupy python -B -m pytest -q -s tests/integration
 
 ### 9 号处理器与同向 SISO
 
-9 号的 `source` 指纹包括 2 至 8 号的运行源码与 JSON 表。7 号公共编码单独排除 6 号 LDPC 子包，因此两个依赖都需声明。8 组共享的 [同向 SISO 联调](../tests/integration/test_siso_public.py) 由全仓按目录收集，每个后端只执行一次。当前 37 项属于当次增量，和其他未评审新增项一样，不自动进入长期核心。单跑 9 号模块不覆盖这批联调负例。
+9 号的 `source` 指纹包括 2 至 8 号的运行源码与 JSON 表。7 号公共编码单独排除 6 号 LDPC 子包，因此两个依赖都需声明。8 组共享的 [同向 SISO 联调](../tests/integration/test_siso_public.py) 由全仓按目录收集，每个后端只执行一次。这 37 项和 12 项双层 PDSCH 联调均按完整 ID 长期保留。单跑 9 号模块不覆盖这批联调负例。
 
 PDSCH 1 和 PUSCH 0 分别覆盖两条单层 QPSK 同向闭环。核对公共调用、不同载荷连续执行、TB 和独立 CRC，并验证异常传播、译码位翻转、均衡输出擦除及错误 RNTI。公共译码未收敛时，先读 `syndrome_weight_available`，不可将未知的 `syndrome_weight` 计为零。逐例按处理器诊断区分公共译码、公共反匹配和兼容路径。无噪声闭环通过不能外推到加噪译码。
 

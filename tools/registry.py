@@ -23,6 +23,10 @@ COMMON_CORE_SHA256 = {
     "numpy": "cccc60f74b9ef0dc59831a2d433ba52e99c8ff819536355f5b8dd87a71bc5a2a",
     "cupy": "cccc60f74b9ef0dc59831a2d433ba52e99c8ff819536355f5b8dd87a71bc5a2a",
 }
+INTEGRATION_CORE_SHA256 = {
+    "numpy": "06877539c43884df5a237542430757f49bceff41dac2d513a93590980256a215",
+    "cupy": "06877539c43884df5a237542430757f49bceff41dac2d513a93590980256a215",
+}
 
 
 def required_ids(root, spec, backend):
@@ -34,8 +38,9 @@ def folder_ids(root, folder, backend):
     if path.is_symlink():
         raise ValueError("Linked coverage file")
     ids = coverage(path.read_bytes(), folder)
-    if folder == "common" and hashlib.sha256("\n".join(ids).encode()).hexdigest() != COMMON_CORE_SHA256[backend]:
-        raise ValueError(f"common/{backend}: changed reviewed inventory")
+    pins = {"common": COMMON_CORE_SHA256, "integration": INTEGRATION_CORE_SHA256}.get(folder)
+    if pins is not None and hashlib.sha256("\n".join(ids).encode()).hexdigest() != pins[backend]:
+        raise ValueError(f"{folder}/{backend}: changed reviewed inventory")
     return ids
 
 

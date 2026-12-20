@@ -88,6 +88,7 @@ def test_pending_and_registered_gate(backend, monkeypatch):
     monkeypatch.setattr(preflight, "PYTEST_ONLY", pending)
     ids = [i for spec in specs.values() for i in required_ids(ROOT, spec, backend)]
     ids.extend(folder_ids(ROOT, "integration", backend))
+    ids.append("tests/integration/test_siso_public.py::test_link")
     ids.extend(folder_ids(ROOT, "common", backend))
     with pytest.raises(ValueError, match="pytest-only"):
         preflight.check_selection(ROOT, ids, backend)
@@ -175,6 +176,41 @@ def test_runtime_table_scope():
     assert "src/srsran_cupy/channel_coding/crc.py" in ldpc.keys() & processors.keys()
     assert "src/srsran_cupy/channel_processors/_coding/_coding_tables.json" in processors
     assert "src/srsran_cupy/channel_processors/_ul_low_papr.json" in processors
+    assert "src/srsran_cupy/channel_coding/ldpc/_tables.json" in processors
+    assert set(MODULES["group9"].dependencies) == {f"group{i}" for i in range(2, 9)}
+    for name in MODULES["group9"].dependencies:
+        folder = ROOT / "src/srsran_cupy" / MODULES[name].package.replace(".", "/")
+        for path in folder.rglob("*"):
+            if path.suffix in {".py", ".json"}:
+                assert path.relative_to(ROOT).as_posix() in processors
+
+
+def test_processor_digest_tracks_dependency_changes(tmp_path, monkeypatch):
+    # A synthetic source tree keeps this test independent of member files and vectors.
+    monkeypatch.setattr("registry.inventory", lambda root, spec: {})
+    (tmp_path / "pyproject.toml").write_text("")
+    spec = MODULES["group9"]
+    links = tmp_path / "tests/integration"
+    links.mkdir(parents=True)
+    for link in spec.integration:
+        (links / f"{link}.py").write_text("original")
+    paths = [links / "test_siso_public.py"]
+    for name in spec.dependencies:
+        folder = tmp_path / "src/srsran_cupy" / MODULES[name].package.replace(".", "/")
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / ("table.json" if name == "group6" else "example.py")
+        path.write_text("1")
+        paths.append(path)
+    original = provenance(tmp_path, spec)["source"]
+    for path in paths:
+        initial = path.read_bytes()
+        path.write_text("2")
+        changed = provenance(tmp_path, spec)["source"]
+        assert original["sha256"] != changed["sha256"]
+        key = path.relative_to(tmp_path).as_posix()
+        assert original["files"][key] != changed["files"][key]
+        path.write_bytes(initial)
+        assert original == provenance(tmp_path, spec)["source"]
 
 
 def test_declared_integration_sources(tmp_path, monkeypatch):

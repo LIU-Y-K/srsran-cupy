@@ -7,6 +7,7 @@ import pytest
 
 from srsran_cupy import channel_estimation as ce
 from srsran_cupy.channel_processors import dl
+from srsran_cupy.channel_processors.api import ReservedRE
 from srsran_cupy.common.backend import xp, to_host
 from srsran_cupy.lower_phy import OfdmModulator, OfdmDemodulator, apply_channel
 from test_precoding_equalization import references, check_equalizer
@@ -47,6 +48,13 @@ def receive(grid, cfg, known):
     radio.pop("precoding_weights")
     effective = xp.asarray(H @ W, dtype=xp.complex64) if known else None
     return decode(grid, radio, effective=effective, noise_floor=.125)
+
+
+def reference_llr(symbols, variance):
+    # 独立 ZF 参考按 RE、层、I/Q 展开，检查解扰前的软信息。
+    iq = np.stack((symbols.real, symbols.imag), axis=-1)
+    scaled = 2 * np.sqrt(2) * iq / variance[..., None] * 5
+    return (np.sign(scaled) * np.minimum(120, np.floor(np.abs(scaled) + .5))).astype(np.int8).ravel()
 
 
 @pytest.mark.parametrize("known", [True, False], ids=["known", "dmrs"])
@@ -90,6 +98,12 @@ def test_two_layer_pdsch(base, known, monkeypatch):
         noise = to_host(r["equalized_variance"]).reshape(255, 2)
         check_equalizer(values, noise, ref.rounded)
         assert np.all(noise[:, 0] != noise[:, 1])
+        expected = reference_llr(ref.rounded.symbols, ref.rounded.variance)
+        np.testing.assert_array_equal(to_host(r["data_llr_quantized"]), expected)
+        if seed == 2401:
+            swapped = reference_llr(ref.rounded.symbols, ref.rounded.variance[:, ::-1])
+            np.testing.assert_array_equal(swapped <= 0, expected <= 0)
+            assert np.all(np.abs(swapped) != np.abs(expected))
         np.testing.assert_array_equal(to_host(r["data_llr"]) <= 0, to_host(t["rate_matched_bits"]))
         diff = np.abs(values - sent)
         print(dict(known=known, seed=seed, tb_sha256=hashlib.sha256(tb.tobytes()).hexdigest(),
@@ -101,6 +115,19 @@ def test_two_layer_pdsch(base, known, monkeypatch):
         for array, previous in retained:
             assert to_host(array).tobytes() == previous
         retained = [(v, to_host(v).tobytes()) for s in (t, r) for v in s.values()]
+
+
+@pytest.mark.parametrize("known", [True, False], ids=["known", "dmrs"])
+def test_reserved_objects(base, known):
+    objects = dict(base, reserved=tuple(ReservedRE.from_dict(p) for p in base["reserved"]))
+    tb, tx, grid = transmit(objects, 2401)
+    baseline = dl._pdsch_tx_2x2(xp.asarray(tb), base)
+    xp.testing.assert_array_equal(tx.grid, baseline.grid)
+    rx = receive(grid, objects, known)
+    assert rx.tb_crc_ok and rx.diagnostics["G"] == 1020
+    np.testing.assert_array_equal(to_host(rx.tb_bytes), tb)
+    for key in ("data_l", "data_k"):
+        xp.testing.assert_array_equal(rx.stages[key], baseline.stages[key])
 
 
 def test_estimator_output_drives_decoder(base, monkeypatch):
@@ -127,6 +154,13 @@ def test_singular_zf_erases_codeword(base, offset):
     assert not rx.tb_crc_ok
     xp.testing.assert_array_equal(rx.stages["data_llr"], 0)
     assert bool(xp.all(xp.isposinf(rx.stages["equalized_variance"])))
+
+
+@pytest.mark.parametrize("scale", [1, 1/32])
+def test_rank_one_weights(base, scale):
+    base["precoding_weights"] = xp.asarray([[1, 5], [5, 25]], dtype=xp.complex64) * scale
+    with pytest.raises(ValueError, match="nonsingular"):
+        dl._pdsch_tx_2x2(xp.zeros(42, dtype=xp.uint8), base)
 
 
 def test_weights_and_public_boundary(base):

@@ -5,6 +5,7 @@ The DMRS path has no access to precoding weights or a physical channel.
 """
 
 import math
+from dataclasses import asdict
 from types import SimpleNamespace
 
 from ..common.backend import xp, GPU
@@ -48,13 +49,14 @@ def receive(grid, cfg, *, effective=None, noise_floor=0.125):
     # Reuse the public radio bounds validation without changing its single-layer
     # contract. Coding receives the original two-layer metadata below.
     radio = {k: cfg[k] for k in ul.RADIO}
-    SchConfig.from_dict(dict(radio, nof_layers=1))
+    geometry = SchConfig.from_dict(dict(radio, nof_layers=1))
     actual = SimpleNamespace(**radio)
     shape = (2, 14, 12 * actual.grid_n_rb)
     _array(grid, shape, xp.complex64, 'grid')
     if not grid.flags.c_contiguous or not bool(xp.all(xp.isfinite(grid))):
         raise ValueError('grid must be contiguous and finite')
-    plan = plan_resources(cfg)
+    # 和发送端一样将 ReservedRE 转成字典，计算 G 时仍使用实际层数。
+    plan = plan_resources(dict(asdict(geometry), nof_layers=actual.nof_layers))
     if effective is not None:
         _array(effective, (2, 2), xp.complex64, 'effective')
         if not bool(xp.all(xp.isfinite(effective))):

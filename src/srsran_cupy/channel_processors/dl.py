@@ -158,13 +158,9 @@ def _pdsch_tx_2x2(tb, cfg):
     require_array(weights, cp.complex64, ndim=2, name='precoding_weights')
     if weights.shape != (2, 2) or not bool(cp.all(cp.isfinite(weights))):
         raise ValueError('precoding_weights must be finite complex64 [2,2]')
-    # Normalize in complex128 only for validation, avoiding complex64
-    # determinant overflow/underflow without altering transmitted weights.
-    magnitude = cp.max(cp.abs(weights.astype(cp.complex128)))
-    if not bool(magnitude > 0):
-        raise ValueError('precoding_weights must be nonsingular')
-    normalized = weights.astype(cp.complex128) / magnitude
-    determinant = normalized[0, 0]*normalized[1, 1] - normalized[0, 1]*normalized[1, 0]
+    # complex64 分量的乘积在双精度范围内。先归一化会引入舍入残差，误放行秩一矩阵。
+    w = weights.astype(cp.complex128)
+    determinant = w[0, 0] * w[1, 1] - w[0, 1] * w[1, 0]
     if not bool(cp.abs(determinant) > 0):
         raise ValueError('precoding_weights must be nonsingular')
     return _transmit(tb, cfg, actual, geom, _mimo_weights=weights.copy())

@@ -55,6 +55,16 @@ class TestUlPrimitives(unittest.TestCase):
             first[key].fill(0)
             _audit_ports(received * xp.complex64(1j), cfg, pilots, second)
             np.testing.assert_array_equal(to_host(saved), to_host(second[key]))
+            # 按端口批量归约，保持与原算法一致的浮点加法顺序。
+            def batch(name):
+                return xp.stack([second[f'rx_port{p}_{name}'] for p in cfg.rx_ports])
+
+            residual = batch('dmrs_residual').reshape(2, len(symbols), -1)
+            raw = xp.sum(xp.abs(residual) ** 2, axis=(1, 2)) / xp.float32(size - 1)
+            rsrp = xp.mean(xp.abs(batch('dmrs_filtered')) ** 2, axis=-1)
+            for name, ref in [('noise_raw', raw), ('rsrp', rsrp),
+                              ('noise_upstream', xp.maximum(raw, rsrp * xp.float32(1e-10)))]:
+                self.assertEqual(to_host(ref).tobytes(), to_host(batch(name)).tobytes())
             for port in cfg.rx_ports:
                 prefix = f'rx_port{port}_'
                 h = second[prefix + 'dmrs_filtered']
@@ -63,6 +73,27 @@ class TestUlPrimitives(unittest.TestCase):
                 expected[1:-1:2] = h[:-1] + (h[1:] - h[:-1]) * xp.float32(.5)
                 self.assertEqual(to_host(expected).tobytes(), to_host(actual).tobytes())
                 self.assertFalse(bool(xp.all(h == first[prefix + 'dmrs_filtered'])))
+
+    def test_virtual_edges_phase_fold_and_strides(self):
+        from srsran_cupy.channel_processors._ul_front_fast import _virtual_edges
+
+        rng = np.random.default_rng(3962)
+        for n in (5, 6, 7):
+            z = (rng.normal(size=(32, 48)) + 1j * rng.normal(size=(32, 48))).astype(np.complex64)
+            # 复乘和实数缩放对带符号零的处理不同，必须比较字节。
+            z[1:24].view(np.float32)[:] = rng.choice([-0., 0., 1., -1.], (23, 96))
+            z[0, ::2] = [1, -1, 1j, -1j] * 6
+            ls = xp.asarray(z, dtype=xp.complex64)[:, ::2]
+            edge = xp.stack((ls[:, :n], ls[:, -n:]))
+            x = xp.arange(n, dtype=xp.float32) - xp.float32((n - 1) / 2)
+            offsets = xp.stack((x - n, x + n))[:, None, :]
+            values = xp.stack((xp.abs(edge), xp.unwrap(xp.angle(edge), axis=-1).astype(xp.float32)))
+            slope = xp.sum(values * x, axis=-1, keepdims=True) / xp.sum(x * x)
+            mag, angle = xp.mean(values, axis=-1, keepdims=True) + slope * offsets
+            expected = mag * xp.exp(xp.complex64(1j) * angle)
+            self.assertEqual(to_host(expected).tobytes(), to_host(_virtual_edges(ls, n)).tobytes())
+        with self.assertRaises(ValueError):
+            _virtual_edges(ls, ls.shape[-1] + 1)
 
     def test_short_uci_batch_matches_individual_decisions(self):
         from srsran_cupy.channel_processors._ul_uci_short import decode_blocks

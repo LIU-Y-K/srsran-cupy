@@ -9,6 +9,34 @@ from threading import local
 
 from ..common.backend import xp as cp, GPU, to_host
 if GPU:
+    _power = cp.ElementwiseKernel(
+        'complex64 x', 'float32 power', 'power = powf(abs(x), 2.0f);', 'group9_audit_power')
+    _noise_stats = cp.ElementwiseKernel(
+        'float32 total, float32 divisor, float32 mean_power, float32 pilot_power',
+        'float32 raw, float32 upstream, float32 rsrp',
+        '''
+        raw = total / divisor;
+        rsrp = mean_power * pilot_power;
+        float floor_power = rsrp * 1e-10f;
+        upstream = isnan(raw) || raw > floor_power ? raw : floor_power;
+        ''', 'group9_audit_noise_stats')
+    # 每端只有 5～7 个点，一次取出两端并直接写成 [幅相, 左右, 端口, 点]。
+    _edge_samples = cp.ElementwiseKernel(
+        'raw complex64 ls, int32 width, int32 n, int32 ports', 'float32 sample',
+        '''
+        int row = i / n;
+        int col = i % n + ((row / ports) % 2 ? width - n : 0);
+        complex<float> h = ls[(row % ports) * width + col];
+        sample = row < 2 * ports ? abs(h) : atan2f(h.imag(), h.real());
+        ''', 'group9_edge_samples')
+    _edge_predict = cp.ElementwiseKernel(
+        'float32 a, float32 p, float32 da, float32 dp, float32 offset', 'complex64 value',
+        '''
+        float amplitude = a + __fmul_rn(da, offset);
+        float phase = p + __fmul_rn(dp, offset);
+        // 与 CuPy 的类型提升一致，保留复乘时零值的符号。
+        value = complex<float>(amplitude, 0) * exp(complex<float>(0, 1) * complex<float>(phase, 0));
+        ''', 'group9_edge_predict')
     try:
         from cupy._math.misc import _choose_conv_method
     except ImportError:
@@ -64,14 +92,21 @@ def _edge_constants(n):
 
 def _virtual_edges(ls, n, geometry=None):
     """同时外推左右两端的虚拟导频，返回 [带边, 端口, 导频]。"""
-    edge = cp.stack((ls[:, :n], ls[:, -n:]))
+    if not 2 <= n <= ls.shape[-1]:
+        raise ValueError('invalid virtual pilot count')
     centered, denominator, offsets = geometry or _edge_constants(n)
-    amplitude = cp.abs(edge)
-    phase = _unwrap_edges(cp.angle(edge))
+    if GPU and ls.dtype == cp.complex64:
+        ports, width = ls.shape
+        values = _edge_samples(ls, width, n, ports, size=4 * ports * n).reshape(2, 2, ports, n)
+        _unwrap_edges(values[1])
+    else:
+        edge = cp.stack((ls[:, :n], ls[:, -n:]))
+        values = cp.stack((cp.abs(edge), _unwrap_edges(cp.angle(edge))))
     # 只沿导频轴展开相位和拟合，避免两端或不同端口相互影响。
-    values = cp.stack((amplitude, phase))
     mean = cp.mean(values, axis=-1, keepdims=True)
     slope = cp.sum(values * centered, axis=-1, keepdims=True) / denominator
+    if GPU and ls.dtype == cp.complex64:
+        return _edge_predict(mean[0], mean[1], slope[0], slope[1], offsets)
     result = mean + slope * offsets
     return (result[0] * cp.exp(cp.complex64(1j) * result[1])).astype(cp.complex64)
 
@@ -97,13 +132,14 @@ def _gpu_geometry(cfg):
         constants = _audit_constants(cfg)
         half = constants[1]
         edges = _edge_constants(6 if cfg.rb_count == 1 else min(12, half))
-        _last_geometry.value = constants, edges
+        # 滤波器频谱只与几何有关，实际收到的导频和信道从不缓存。
+        _last_geometry.value = constants, edges, {}
         _last_geometry.key = key
         _last_geometry.stream = stream
     return _last_geometry.value
 
 
-def _audit_arrays(received, cfg, pilots, constants, plans=None, *, geometry=None):
+def _audit_arrays(received, cfg, pilots, constants, plans=None, *, geometry=None, spectra=None):
     """重算公开估计器未返回的中间量，按端口批量保留。"""
     ports = cfg.rx_ports
     count, width = len(cfg.dmrs_symbols), cfg.rb_count * 6
@@ -128,7 +164,11 @@ def _audit_arrays(received, cfg, pilots, constants, plans=None, *, geometry=None
         fft_size = next_fast_len(enlarged.shape[-1] + coefs.size - 1)
         if plans is None:
             spectrum = cp.fft.fft(enlarged, fft_size, axis=-1)
-            filter_spectrum = cp.fft.fft(coefs, fft_size)
+            filter_spectrum = spectra.get(fft_size) if spectra is not None else None
+            if filter_spectrum is None:
+                filter_spectrum = cp.fft.fft(coefs, fft_size)
+                if spectra is not None:
+                    spectra[fft_size] = filter_spectrum
             convolution = cp.fft.ifft(spectrum * filter_spectrum, fft_size, axis=-1)
         else:
             with plans[0]:
@@ -143,12 +183,16 @@ def _audit_arrays(received, cfg, pilots, constants, plans=None, *, geometry=None
                              for edge in enlarged]).astype(cp.complex64)
     predicted = filtered[:, None, :] * reference * cp.conj(rotations[:, :, None])
     residual = received - predicted
-    raw_noise = (cp.sum(cp.abs(residual) ** 2, axis=(1, 2)) / cp.float32(count * width - 1)).astype(cp.float32)
-    rsrp = (cp.mean(cp.abs(filtered) ** 2, axis=-1) * cp.mean(pilot_energy)).astype(cp.float32)
-    upstream_noise = cp.maximum(raw_noise, rsrp * cp.float32(1e-10))
     if GPU:
+        # 只融合逐点计算，求和与求均值保留 CuPy 的归约顺序。
+        raw_noise, upstream_noise, rsrp = _noise_stats(
+            cp.sum(_power(residual), axis=(1, 2)), cp.float32(count * width - 1),
+            cp.mean(_power(filtered), axis=-1), cp.mean(pilot_energy))
         frequency = _interpolate(filtered, width, size=filtered.size * 2).reshape(len(ports), -1)
     else:
+        raw_noise = (cp.sum(cp.abs(residual) ** 2, axis=(1, 2)) / cp.float32(count * width - 1)).astype(cp.float32)
+        rsrp = (cp.mean(cp.abs(filtered) ** 2, axis=-1) * cp.mean(pilot_energy)).astype(cp.float32)
+        upstream_noise = cp.maximum(raw_noise, rsrp * cp.float32(1e-10))
         frequency = cp.empty((len(ports), width * 2), dtype=cp.complex64)
         frequency[:, ::2] = filtered
         frequency[:, 1:-1:2] = filtered[:, :-1] + (filtered[:, 1:] - filtered[:, :-1]) * cp.float32(.5)
@@ -163,10 +207,11 @@ def _audit_ports(received, cfg, pilots, stages):
         from ._audit_graph import replay_if_active
         arrays = replay_if_active(received, cfg, pilots)
         if arrays is None:
-            constants, geometry = _gpu_geometry(cfg)
+            constants, geometry, spectra = _gpu_geometry(cfg)
             epochs, half, coefs = constants
             # 滤波系数会作为可写阶段交给调用方，不能暴露缓存本体。
-            arrays = _audit_arrays(received, cfg, pilots, (epochs, half, coefs.copy()), geometry=geometry)
+            arrays = _audit_arrays(received, cfg, pilots, (epochs, half, coefs.copy()),
+                                   geometry=geometry, spectra=spectra)
     if arrays is None:
         arrays = _audit_arrays(received, cfg, pilots, _audit_constants(cfg))
     received, pilot_energy, ls, filtered, coefs, frequency, raw_noise, upstream_noise, rsrp, residual = arrays

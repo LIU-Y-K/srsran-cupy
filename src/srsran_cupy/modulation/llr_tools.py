@@ -7,14 +7,19 @@ from .types import HardDecisionResult, LlrSpec
 
 
 def quantize_llr(values: xp.ndarray, range_limit: float, spec: LlrSpec = LlrSpec()) -> xp.ndarray:
-    if range_limit <= 0.0:
+    if not (range_limit > 0.0):
         raise ValueError(f"range_limit must be positive, got {range_limit}")
     arr = xp.asarray(values, dtype=xp.float32)
-    clipped = xp.clip(arr, xp.float32(-range_limit), xp.float32(range_limit))
-    scaled = clipped * xp.float32(float(spec.max_finite) / float(range_limit))
-    rounded = xp.rint(scaled)
+    range_f = xp.float32(range_limit)
+    llr_max_f = xp.float32(spec.max_finite)
+    clipped = xp.clip(arr, -range_f, range_f).astype(xp.float32)
+    scaled = ((clipped / range_f).astype(xp.float32) * llr_max_f).astype(xp.float32)
+    abs_scaled = xp.abs(scaled)
+    floor_abs = xp.floor(abs_scaled)
+    rounded_abs = floor_abs + ((abs_scaled - floor_abs) >= xp.float32(0.5)).astype(xp.float32)
+    rounded = xp.where(scaled < xp.float32(0.0), -rounded_abs, rounded_abs)
     safe = xp.where(xp.isnan(arr) | xp.isnan(rounded), xp.float32(0.0), rounded)
-    bounded = xp.clip(safe, xp.float32(spec.min_finite), xp.float32(spec.max_finite))
+    bounded = xp.clip(safe, xp.float32(spec.min_finite), llr_max_f)
     return bounded.astype(xp.int8)
 
 

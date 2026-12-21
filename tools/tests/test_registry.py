@@ -312,7 +312,7 @@ def test_modulation_registration():
     invalid = ("bits_per_thread-16", "bits_per_thread-64", "max_jump_pow2-0", "register_bits-32")
     shared = {f"{prefix}gold_generator_rejects_specs_the_kernels_cannot_honour[{case}]" for case in invalid}
     shared.update(f"{prefix}scrambler_paths_cover_full_length[{n}]" for n in lengths)
-    shared.add(f"{prefix}llr_quantization_rounds_half_to_even_pending_issue1_q3")
+    shared.add(f"{prefix}llr_quantization_rounds_half_away_from_zero")
     gpu_only = {f"{prefix}gpu_kernels_match_host_reference[ModulationScheme.{name}]" for name in schemes}
     gpu_only.update(f"{prefix}gpu_scrambler_paths_overwrite_reused_buffers[{n}]" for n in lengths)
     assert shared <= cpu < gpu

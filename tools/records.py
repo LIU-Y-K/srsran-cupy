@@ -143,6 +143,20 @@ def comparison_report(directory, comparisons):
     return lines
 
 
+def latency_rows(results):
+    """Per-backend wall time distributions, independent of cross-backend pairing."""
+    for result in results:
+        if result["status"] != "PASS":
+            continue
+        for item in result.get("timings", []):
+            samples = sorted(item["samples_ms"])
+            n = len(samples)
+            yield dict(module=result["module"], backend=result["backend"], case=item["case"],
+                       operation=item["operation"], count=n, median_ms=item["ms"],
+                       p95_ms=samples[(95 * n - 1) // 100], p99_ms=samples[(99 * n - 1) // 100],
+                       max_ms=samples[-1], input_sha256=item["input_sha256"])
+
+
 def summary(directory, results, comparisons):
     from registry import PYTEST_ONLY
     pairs = {pair["module"]: pair for pair in comparisons}
@@ -204,6 +218,11 @@ def summary(directory, results, comparisons):
                       f"选中 {t['total']}，失败 {t['failed']}，错误 {t['errors']}，跳过 {t['skipped']}，"
                       f"预期失败 {t['xfailed']}。覆盖 `{t.get('coverage', {})}`"]
     lines += [""]
+    latency = list(latency_rows(results))
+    if latency:
+        write_csv(directory / "latency.csv", latency)
+        lines += ["[各模块 NumPy / CuPy 延迟分布](latency.csv) · 单次调用的中位数、P95、P99 和最大值。"
+                  "短测仅用于检查计时入口，各项耗时不能累加为整链耗时。", ""]
     if comparisons:
         lines.extend(comparison_report(directory, comparisons))
     lines += ["## 环境与复现信息", ""]

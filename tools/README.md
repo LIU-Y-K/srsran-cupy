@@ -45,11 +45,11 @@ Python 3.11 起，`IntEnum` 的默认字符串变为整数。[公共 pytest 配�
 | group2 | 1,683 / 1,692 | 10 组调制及同输入 ci8 重建、12 组软硬解调、48 项异常边界，CuPy 另有 6 项 GPU 核对照 | 30 项，调制、软解调、扰码解扰、比特打包解包与 EVM |
 | group3 | 53 / 55 | 调制和解调各 25 组，按原编号、长度及误差判据 | 单端口两档 FFT 共 4 项，A/B 套件单独运行 |
 | group4 | 748 / 514 | 458 DMRS、118 低 PAPR、60 Gold，检查集合及信道计数 | 9 项，PBCH、低 PAPR、Gold |
-| group5 | 137 / 137 | 72 组均衡符号与噪声数值对照、54 组不支持配置的拒绝断言、9 项功能和边界、2 项估计闭环 | 暂无 |
+| group5 | 137 / 137 | 72 组均衡符号与噪声数值对照、54 组不支持配置的拒绝断言、9 项功能和边界、2 项估计闭环 | 3 项，含插值的信道估计、ZF 与 MMSE |
 | group6 | 366 / 366 | Encoder 1020 消息、Segmenter TX/RX 各 11、Rate matcher 75 次输入、Decoder 4400 次及边界 204 次 | 6 项，编码/匹配/译码的单条与批量 |
 | group7 | 13 / 14 | 9 个 unittest 方法中的 458 次循环与输入摘要，另加公共调用、3 项分段和 1 项 GPU 缓存测试 | 16 项 UCI 编码与译码 |
-| group8 | 53 / 53 | 1,001 份文件，53 组变换、288 组 TPMI 和 576 次秩检查、70 组解调输入、45 组参考 ZF、12 项 2×2 | 暂无 |
-| group9 | 86 / 86 | PDSCH 24、PUSCH 27、两个同向闭环和一个人工跨向闭环 | 暂无 |
+| group8 | 53 / 53 | 1,001 份文件，53 组变换、288 组 TPMI 和 576 次秩检查、70 组解调输入、45 组参考 ZF、12 项 2×2 | 5 项，层映射与逆映射、预编码、DFT 与逆变换 |
+| group9 | 86 / 86 | PDSCH 24、PUSCH 27、两个同向闭环和一个人工跨向闭环 | 4 项，PDSCH 与 PUSCH 各测网格发送和接收 |
 
 3 号的 [NumPy](coverage/lower_phy-numpy.json) 和 [CuPy](coverage/lower_phy-cupy.json) 核心均包含 [时域信道测试](../tests/lower_phy/test_channel.py) 的 38 项确定性用例和 1 项禁止引入 cuBLAS 调用的源码检查。CuPy 另有 2 项 OFDM 专项，检查预热后的查表上传和流间工作区隔离。
 
@@ -105,7 +105,9 @@ PDSCH 1 和 PUSCH 0 分别覆盖两条单层 QPSK 同向闭环。核对公共调
 [计时器](benchmark.py)预置输入，默认预热 5 次、计时 20 次，GPU 每次调用前后同步当前流。记录整次调用的墙钟毫秒中位数及每个样本。计入函数内部的分配、拷贝和同步，外部准备、摘要计算、参考输出回传与校验在计时外。原作者独立脚本的含回传均值单列。`comparison.csv` 按用例、操作、批量、形状、类型和输入 SHA-256 配对，`speedup` 为 NumPy / CuPy。大于 1 表示 GPU 延迟较低。一次批处理视为一次调用，避免按单条重复折算。CPU 和 GPU 同机、同输入、同工作量比较，频率、负载与预热仍可影响结果。
 
 - OFDM 的独立回环使用种子 3003、μ=1、普通 CP、3.5 GHz、时隙 0。计时解调读取官方波形 6、9，避免调制误差带入。CUDA Graph 及批量结果另见 [原套件](../bench/verify.py)。
-- 序列和 UCI 使用各模块 [cases](../bench/) 的固定配置，三个模块共 29 个计时项。
+- 八组每端共 77 项（2 号 30、3 号 4、4 号 9、5 号 3、6 号 6、7 号 16、8 号 5、9 号 4）。OFDM、序列和 UCI 中的 29 项支持 C++ 对照。单端和双端运行均可查看 `latency.csv`，列出通过的 Python 后端各项样本数、中位数、P95、P99 和最大值。上分位取升序第 ceil(pN) 项，短测不能用于尾延迟验收。
+- 2 号沿用 [#60](https://github.com/Triwalt/srsran-cupy/pull/60) 的 30 项：5 种调制在 N=2880、27648 下的调制与软解调，L=2880、16384 的加扰与软解扰，L=11520、165888 的比特打包与解包，以及 64QAM N=2880、256QAM N=27648 的 EVM。输入由固定种子在主机生成，计时前做闭环或自逆核对，采样期间不逐次校验输出。软解调和 EVM 的报告摘要只含首个输入 `rx_symbols`，未计入 `noise_vars` 和 `soft_bits`。EVM 计时包含 `calculate` 内 `.item()` 的主机读回及外层 `xp.asarray` 重新上传，不能视为纯设备计算。5 号使用 4 RB 恒定单径和两处 DMRS，均衡使用预置真值。8 号采用双层双端口及独立 100 RB 变换。9 号使用 PDSCH 1 和 PUSCH 0 配置、自建 TB 和发送网格，逐次核对接收 TB 与 CRC。网格收发不含 OFDM，波形与负载另见[整链专项](../bench/channel_processors/README.md)。各项可包含其他组调用，不能累加或直接折算为整链占比。
+- 统一用例返回 `(输入, 调用)`，可追加在每次采样结束后执行的输出校验函数。多数组输入用元组，按顺序将每个数组的形状、类型和内容纳入同一摘要，报告中的形状和类型描述首个数组。原生对照仍使用单输入协议。
 - `pool_peak_bytes` 为正确性期间 CuPy MemoryHook 跟踪的池在用峰值，计时前移除钩子。`pool_after_tests`、`pool_after_bench` 是结束时点在用和预留快照，不含驱动上下文、非池分配或其他进程。CPU 留空。2 GB 为全链路常驻设计目标，单进程结果不能证明整链路符合预算。成员维护私有缓存，1 号协调生命周期。
 
 ## C++ 补充对照
@@ -148,3 +150,19 @@ python tools/vectors/channel_coding/generate_polar_reference.py "$UPSTREAM"
 - 先冻结计划 `{"count":2,"tb_bits":336}`。样本文件每行一个 JSON 对象，`id` 为 0 至 `count-1`，可乱序，不允许漏记或重复。上游负责逐位对比、输入指纹和实际后端核验；不同配置、失败运行不得混入。
 - `quality` 的完整输出示例为 `{"id":0,"state":"complete","crc_ok":true,"error_bits":1}`，本例为 CRC 误检，算一个错块。无完整输出写 `{"id":1,"state":"missing"}`，计入 BLER 但不进入 BER 分母。两行合计 BLER 为 1，BER 为 1/336。Wilson 区间仅适用于独立样本。
 - `delivery` 计划再给出正整数 `period_ns`、`deadline_ns`。首个计划到达为 0，后续为 `id * period_ns`。每行须给相对同一起点的终态时刻 `end_ns`，丢弃和超时的 `state` 分别为 `dropped`、`timeout`，均不提供 CRC 或错误位数。例：`{"id":1,"state":"dropped","end_ns":1000000}`。响应时延分位数仅含已完成项，超期和按时正确交付以全体到达为分母。按时有效吞吐量包括尾部丢弃及超时结算占用的时间。
+
+## SISO 整链阶段诊断
+
+在独立 Python 进程中运行，每次指定一个后端和新的输出目录。显式选择 CuPy 时必须有可用 GPU。默认上下行都跑，也可用 `--direction pdsch` 或 `--direction pusch` 单选。目录已存在时拒绝覆盖。
+
+```sh
+python -I -B tools/stage_timing.py artifacts/stages-cpu --backend numpy --warmup 2 --count 10
+python -I -B tools/stage_timing.py artifacts/stages-gpu --backend cupy --warmup 2 --count 10
+```
+
+复用 [RFC 0007 波形入口](../bench/channel_processors/link.py) 的 PDSCH 1 和 PUSCH 0、单层 QPSK、单位信道、无噪声。每个时隙用同一 TB 先跑无探针设备常驻整链 `resident`，再跑带同步探针的 `traced`。两次均从已就绪的 TB 发起，经过网格、OFDM、时域信道和实际接收链。外部上传、结果回传和核对在计时外。逐次核对同端 IQ 形状、类型与哈希、恢复载荷、CRC 和迭代数。默认种子 37262220，样本 i 使用 seed+i，预热另用后续种子。跨端 IQ 受 FFT 舍入影响，不能直接认定逐字节相同。
+
+- `plan.json` 留存版本、配置、源码摘要和本端允许缺席的可选调用 `optional_calls`。`samples.jsonl` 负编号为预热，事件中的 parent 为本行父事件索引，start 为相对首事件的纳秒偏移，ns 包含子调用，self_ns 扣除直接子调用，仍含调度、探针和未单列的工作。异常保留已写行，缺失必经边界或路径变化会报错。
+- `stages.csv` 每条路径每槽先合计重复调用，再按槽统计中位数、P95、P99、最大值与自身耗时中位数，单位 ms。上下行分开。发送端包含分段、CRC、LDPC、速率匹配、Gold、加扰、调制、层映射、预编码、数据与 DMRS 映射。接收端包含导频、LS、CFO、平滑、噪声、插值、均衡、软解调、解扰、速率恢复、译码与 CRC。上行另列 DC 处理（`estimate_ports/dc_mask`）、端口审计（`estimate_ports/port_audit/_audit_arrays`，按 [#59](https://github.com/Triwalt/srsran-cupy/pull/59) 拆分后的函数边界）和 UCI 解复用。本诊断走常规入口，不开启 `audit_replay`。
+- 适配 [#59](https://github.com/Triwalt/srsran-cupy/pull/59) 后，CuPy 路径会按线程、设备和流复用 2 号对象并在融合核内计算 QPSK 物理 LLR；因每槽先执行无探针 `baseline`，后续 `traced` 中 2 号构造器和 `demap` 仅作为 `optional_calls`（触发时仍记入耗时），核心方法调用与必经阶段继续严格校验。NumPy 端每槽新建对象并调用 `demap`，仍按必经项核对。
+- 当前线程使用 CPython 调用和行事件，内联边界按赋值目标从源码解析，重构后需核对。与调试器或覆盖追踪分开运行。GPU 在各边界同步，探针会改变执行耗时。父子项重叠，不能相加推算整链、直接除以无探针耗时计算占比或用短测判断实时达标。独立模块基准、正式整链计时与本诊断分别运行。

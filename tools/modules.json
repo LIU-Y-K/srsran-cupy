@@ -6,7 +6,7 @@
       "entries": ["ModulationMapper", "DemodulationMapper", "ModulationScheme", "EvmCalculator",
                   "Scrambler", "Descrambler", "GoldSequenceGenerator", "BitBuffer", "bit_pack",
                   "bit_unpack", "hard_decision", "quantize_llr", "llr_sum"],
-      "operations": 0, "cpp": false, "dependencies": ["group4"],
+      "operations": 30, "cpp": false, "dependencies": ["group4"],
       "integration": ["test_modulation_link", "test_siso_public"]
     },
     "group3": {

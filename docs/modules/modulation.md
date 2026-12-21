@@ -57,6 +57,25 @@ SRSRAN_CUPY_BACKEND=cupy python -B -m pytest -q -ra -m "not cpu" tests/modulatio
 python -B tools/run_tests.py --modules group2 --backend both --no-bench
 ```
 
+## 性能基准与复现命令
+
+2 号模块已接入统一基准入口 `bench/modulation/cases.py`，由 `tools/modules.json` 注册 `operations = 30`，所有输入均在主机端固定随机种子确定性生成并同步校验双端输入 SHA-256 一致性，每项在计时前执行闭环或自逆校验，所有基准算子返回当前后端驻留的 `xp.ndarray`。
+
+| 算子类别 | 覆盖配置 | 规模 | 计时项数 |
+|---|---|---|---:|
+| `modulate` 与 `demodulate_soft` | `pi/2-BPSK`、`QPSK`、`16QAM`、`64QAM`、`256QAM` | `N=2880`（24 RB 小槽）、`N=27648`（192 RB 满槽） | 20 |
+| `scramble_bits` 与 `descramble_soft` | PDSCH Gold 序列融合异或与软比特符号翻转 | `L=2880`、`L=16384` | 4 |
+| `bit_pack` 与 `bit_unpack` | MSB 位序打包与解包 | `L=11520`、`L=165888` | 4 |
+| `evm` | 软判决重调与误差矢量幅度计算 | `64QAM N=2880`、`256QAM N=27648` | 2 |
+
+```bash
+python -B tools/run_tests.py --check-registry --backend numpy
+python -B tools/run_tests.py --check-registry --backend cupy
+python -B tools/run_tests.py --modules group2 --backend numpy --warmup 5 --repeats 20
+python -B tools/run_tests.py --modules group2 --backend both --warmup 5 --repeats 20
+python -I -B bench/verify.py --cpu-only --output artifacts/ci-cpu-results
+```
+
 ## 注册状态与后续事项
 
-本模块已按 RFC 0002 版本 2 正式注册于 `tools/modules.json`（`group2`），配套维护 `tools/adapters/modulation.py` 与 `tools/coverage/modulation-{numpy,cupy}.json`，并接入 `tests/integration/test_modulation_link.py` 与 `tests/integration/test_siso_public.py` 跨组联调。后续待办为在 Jetson Orin NX 8GB 实机上补齐正式性能基准与耗时对比记录。
+本模块已按 RFC 0002 版本 2 正式注册于 `tools/modules.json`（`group2`），配套维护 `tools/adapters/modulation.py`、`tools/coverage/modulation-{numpy,cupy}.json` 与 `bench/modulation/cases.py`，并接入 `tests/integration/test_modulation_link.py` 与 `tests/integration/test_siso_public.py` 跨组联调。新增的 `tests/modulation/test_bench_cases.py` 按版本 2 作为增量测试自动纳入双端收集与执行，未改动既有核心覆盖清单。Jetson Orin NX 8GB 实机性能耗时与加速比结论待 Orin 实机复测。

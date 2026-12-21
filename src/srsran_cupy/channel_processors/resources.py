@@ -1,6 +1,7 @@
 """普通 CP、连续 PRB、type 1 DMRS 的单时隙资源规划。"""
 
 from dataclasses import dataclass
+from threading import local
 
 from ..common.backend import GPU, xp
 
@@ -53,6 +54,15 @@ class ResourcePlan:
     total_bits: int
 
 
+_irregular = local()
+
+
+def _copy_plan(plan):
+    # 返回值可写，内部模板不能随调用方对阶段数组的修改而变化。
+    return ResourcePlan(plan.data_l.copy(), plan.data_k.copy(), plan.dmrs_l.copy(),
+                        plan.dmrs_k.copy(), plan.total_bits)
+
+
 def _integer(value, lo, hi, field):
     if type(value) is not int or not lo <= value <= hi:
         raise ValueError("invalid " + field)
@@ -100,10 +110,7 @@ def plan_resources(cfg):
         data_l = xp.repeat(xp.asarray(rows, dtype=xp.int32), k1 - k0)
         data_k = xp.tile(xp.arange(k0, k1, dtype=xp.int32), len(rows))
     else:
-        mask = xp.zeros((14, 12 * width), dtype=xp.bool_)
-        mask[start:end, k0:k1] = True
-        for s in symbols:
-            mask[s, k0:k1:(1 if cdm == 2 else 2)] = False
+        exclusions = []
         for pattern in reserved:
             begin = _integer(pattern["rb_begin"], 0, width - 1, "rb_begin")
             stop = _integer(pattern["rb_end"], begin + 1, width, "rb_end")
@@ -112,11 +119,31 @@ def plan_resources(cfg):
                 _integer(s, 0, 13, "reserved symbol")
                 for offset in pattern["re_offsets"]:
                     _integer(offset, 0, 11, "RE offset")
-                    mask[s, 12 * begin + offset:12 * stop:12 * step] = False
+                    exclusions.append((s, 12 * begin + offset, 12 * stop, 12 * step))
+        # 先校验并展开可变配置，再按实际坐标匹配。仅缓存最近一次不规则分配，
+        # 避免重复 nonzero 引起的主机同步。连续路径仍直接发射一个核。
+        if GPU:
+            stream = xp.cuda.get_current_stream()
+            key = (xp.cuda.Device().id, width, start, end, k0, k1, cdm, tuple(symbols),
+                   layers, qm, tuple(exclusions))
+            if getattr(_irregular, 'stream', None) is stream and _irregular.key == key:
+                return _copy_plan(_irregular.plan)
+        mask = xp.zeros((14, 12 * width), dtype=xp.bool_)
+        mask[start:end, k0:k1] = True
+        for s in symbols:
+            mask[s, k0:k1:(1 if cdm == 2 else 2)] = False
+        for s, begin, stop, step in exclusions:
+            mask[s, begin:stop:step] = False
         data_l, data_k = (a.astype(xp.int32) for a in xp.nonzero(mask))
         if not data_l.size:
             raise ValueError("empty data allocation")
     pilot_l = xp.repeat(xp.asarray(symbols, dtype=xp.int32), 6 * count)
     even = xp.tile(xp.arange(k0, k1, 2, dtype=xp.int32), len(symbols))
     pilot_k = xp.stack([even + port // 2 for port in range(layers)])
-    return ResourcePlan(data_l, data_k, pilot_l, pilot_k, int(data_l.size) * layers * qm)
+    plan = ResourcePlan(data_l, data_k, pilot_l, pilot_k, int(data_l.size) * layers * qm)
+    if GPU:  # GPU 连续分配已在上方直接返回。
+        _irregular.plan = plan
+        _irregular.key = key
+        _irregular.stream = stream
+        return _copy_plan(plan)
+    return plan

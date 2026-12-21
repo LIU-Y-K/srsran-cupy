@@ -36,6 +36,11 @@ def _mapper(factory):
 
 
 if GPU:
+    _finite_complex = cp.ReductionKernel(
+        'complex64 x', 'int32 ok', 'isfinite(x.real()) && isfinite(x.imag())',
+        'a & b', 'ok = a', '1', 'group9_finite_complex')
+    _binary = cp.ReductionKernel(
+        'uint8 x', 'int32 ok', 'int(x <= 1)', 'a & b', 'ok = a', '1', 'group9_binary')
     _scramble_flags = cp.ReductionKernel(
         'T value, uint8 gold, int32 lo, int32 hi', 'int32 flags',
         '(gold > 1 ? 1 : 0) | ((int(value) < lo || int(value) > hi) ? 2 : 0)',
@@ -71,12 +76,24 @@ def gold_bits(c_init, length):
     return out
 
 
+def _all_finite(values):
+    if GPU and values.size:
+        return bool(_finite_complex(values))
+    return bool(cp.all(cp.isfinite(values)))
+
+
+def _binary_bits(bits):
+    if GPU and bits.size:
+        return bool(_binary(bits))
+    return not bool(cp.any(bits > 1))
+
+
 def modulate(bits, modulation):
     require_array(bits, cp.uint8, name='bits')
     if modulation not in _QM:
         raise NotImplementedError('unsupported modulation')
     qm = _QM[modulation]
-    if bits.size % qm or bool(cp.any(bits > 1)):
+    if bits.size % qm or not _binary_bits(bits):
         raise ValueError('bits must be 0/1 and divisible by Qm')
     return _mapper(ModulationMapper).modulate(bits, ModulationScheme(qm))
 
@@ -132,7 +149,7 @@ def public_soft_demodulate(symbols, variance, modulation):
         raise TypeError('invalid variance')
     # 接收链将非正或非有限方差视为擦除，尤其保留 DC 的 +inf 方差语义。
     if GPU:
-        if not bool(cp.all(cp.isfinite(symbols))):
+        if not _all_finite(symbols):
             raise ValueError('invalid symbols or noise variance')
         pair, noise = _qpsk_physical(symbols, noise, cp.float32(2 * math.sqrt(2)))
         floating = pair.view(cp.float32)

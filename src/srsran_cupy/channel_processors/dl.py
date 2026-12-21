@@ -5,7 +5,8 @@
 运行时不读取上游源码、测试向量或 QA 产物。
 """
 
-from dataclasses import asdict, fields, replace
+from dataclasses import fields, replace
+from threading import local
 import math
 from ..common.backend import GPU, xp as cp
 from .api import SchConfig, TxResult
@@ -27,28 +28,46 @@ def _public_weights(weights):
     return precoding.PrecodingWeightMatrix(layers, ports, weights.T)
 
 
-def _data_plan(cfg):
-    """复用公共资源坐标，再补齐历史发送阶段需要的掩码。"""
-    plan = plan_resources(asdict(cfg))
+_tx_masks = local()
+
+
+def _allocation_masks(cfg):
     width = cfg.grid_n_rb * 12
     k0 = (cfg.bwp_start_rb + cfg.rb_start) * 12
     kend = k0 + cfg.rb_count * 12
+    if GPU:
+        stream = cp.cuda.get_current_stream()
+        key = (cp.cuda.Device().id, width, k0, kend, cfg.start_symbol, cfg.nof_symbols,
+               cfg.cdm_groups_without_data, cfg.dmrs_symbols, cfg.reserved)
+        if getattr(_tx_masks, 'stream', None) is stream and _tx_masks.key == key:
+            return _tx_masks.template.copy()
     # 连续 PRB 的起点一定为偶数，直接切片填充，避免上传符号索引和广播临时数组。
-    allocation = cp.zeros((14, width), cp.bool_)
+    template = cp.zeros((3, 14, width), cp.bool_)
+    allocation, dmrs_reserved, reserved = template
     allocation[cfg.start_symbol:cfg.start_symbol + cfg.nof_symbols, k0:kend] = True
-    dmrs_reserved = cp.zeros_like(allocation)
     stride = 1 if cfg.cdm_groups_without_data == 2 else 2
     for symbol in cfg.dmrs_symbols:
         dmrs_reserved[symbol, k0:kend:stride] = True
-    reserved = cp.zeros((14, width), cp.bool_)
     for pattern in cfg.reserved:
         for l in pattern.symbols:
             for re in pattern.re_offsets:
                 reserved[l, 12*pattern.rb_begin+re:12*pattern.rb_end:12*pattern.rb_stride] = True
-    data = cp.zeros_like(reserved)
-    data[plan.data_l, plan.data_k] = True
     if cfg.reserved:
         reserved &= allocation
+    if GPU:
+        _tx_masks.template = template
+        _tx_masks.key = key
+        _tx_masks.stream = stream
+        return template.copy()
+    return template
+
+
+def _data_plan(cfg):
+    """每次调用公共规划器，数据掩码始终取本次返回的坐标。"""
+    plan = plan_resources(dict(vars(cfg), reserved=tuple(vars(r) for r in cfg.reserved)))
+    allocation, dmrs_reserved, reserved = _allocation_masks(cfg)
+    data = cp.zeros_like(reserved)
+    data[plan.data_l, plan.data_k] = True
     return plan.data_l, plan.data_k, dict(allocation=allocation, reserved=reserved,
                                          dmrs_reserved=dmrs_reserved, data=data)
 

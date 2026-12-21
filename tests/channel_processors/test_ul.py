@@ -23,6 +23,101 @@ def fixture(direction, index):
 
 
 class TestUlPrimitives(unittest.TestCase):
+    def test_dl_validation_reductions(self):
+        from srsran_cupy.channel_processors.ul import _usable_ls, _usable_channel
+        from srsran_cupy.channel_processors.modem import _all_finite, _binary_bits
+
+        limit = np.sqrt(np.finfo(np.float32).tiny)
+        cases = [(0, True, False, False), (limit, True, True, False),
+                 (2 * limit, True, True, True), (1e25, True, True, False),
+                 (complex(1, np.nan), False, False, False), (np.inf, False, False, False)]
+        with np.errstate(over='ignore'):
+            for value, finite, active, usable in cases:
+                x = xp.full(513, value, dtype=xp.complex64)
+                self.assertEqual(_all_finite(x), finite)
+                self.assertEqual(_usable_ls(x), active)
+                self.assertEqual(_usable_channel(x), usable)
+                x[0] = 1
+                self.assertEqual(_usable_ls(x), finite)
+                self.assertEqual(_usable_channel(x), usable)
+        bits = xp.ones(1026, dtype=xp.uint8)
+        bits[-1] = 255
+        self.assertFalse(_binary_bits(bits[1::2]))
+        self.assertTrue(_binary_bits(bits[::2]))
+        self.assertTrue(_binary_bits(bits[:0]))
+
+    def test_edge_phase_boundaries(self):
+        from srsran_cupy.channel_processors._ul_front_fast import _unwrap_edges
+
+        pi = np.float32(np.pi)
+        points = np.array([0., -0., pi, -pi, pi / 2, -pi / 2], np.float32)
+        points = np.concatenate((points, np.nextafter(points, np.float32(0))))
+        rng = np.random.default_rng(3726)
+        for n in (5, 6, 7):
+            phase = xp.asarray(np.concatenate((rng.choice(points, (64, n)),
+                                               rng.uniform(-pi, pi, (64, n)).astype(np.float32))))
+            expected = xp.unwrap(phase, axis=-1).astype(xp.float32)
+            actual = _unwrap_edges(phase.copy())
+            self.assertEqual(to_host(expected).tobytes(), to_host(actual).tobytes())
+
+    def test_audit_geometry_and_interpolation(self):
+        from types import SimpleNamespace
+        from srsran_cupy.channel_processors._ul_front_fast import _audit_ports
+
+        rng = np.random.default_rng(704)
+        for rb, symbols in ((1, (2,)), (2, (2, 8)), (12, (3, 9)), (12, (2, 8))):
+            cfg = SimpleNamespace(rb_count=rb, rx_ports=(0, 1), numerology=0, dmrs_symbols=symbols)
+            size = rb * 6 * len(symbols)
+            pilots = xp.ones(size, xp.complex64)
+            received = xp.asarray(rng.normal(size=(2, size, 2)).astype(np.float32)
+                                  .view(np.complex64).reshape(2, size))
+            first, second = {}, {}
+            _audit_ports(received, cfg, pilots, first)
+            key = 'rx_port0_estimator_filter'
+            saved = first[key].copy()
+            first[key].fill(0)
+            _audit_ports(received * xp.complex64(1j), cfg, pilots, second)
+            np.testing.assert_array_equal(to_host(saved), to_host(second[key]))
+            # 按端口批量归约，保持与原算法一致的浮点加法顺序。
+            def batch(name):
+                return xp.stack([second[f'rx_port{p}_{name}'] for p in cfg.rx_ports])
+
+            residual = batch('dmrs_residual').reshape(2, len(symbols), -1)
+            raw = xp.sum(xp.abs(residual) ** 2, axis=(1, 2)) / xp.float32(size - 1)
+            rsrp = xp.mean(xp.abs(batch('dmrs_filtered')) ** 2, axis=-1)
+            for name, ref in [('noise_raw', raw), ('rsrp', rsrp),
+                              ('noise_upstream', xp.maximum(raw, rsrp * xp.float32(1e-10)))]:
+                self.assertEqual(to_host(ref).tobytes(), to_host(batch(name)).tobytes())
+            for port in cfg.rx_ports:
+                prefix = f'rx_port{port}_'
+                h = second[prefix + 'dmrs_filtered']
+                actual = second[prefix + 'channel_frequency_complex64']
+                expected = xp.repeat(h, 2)
+                expected[1:-1:2] = h[:-1] + (h[1:] - h[:-1]) * xp.float32(.5)
+                self.assertEqual(to_host(expected).tobytes(), to_host(actual).tobytes())
+                self.assertFalse(bool(xp.all(h == first[prefix + 'dmrs_filtered'])))
+
+    def test_virtual_edges_phase_fold_and_strides(self):
+        from srsran_cupy.channel_processors._ul_front_fast import _virtual_edges
+
+        rng = np.random.default_rng(3962)
+        for n in (5, 6, 7):
+            z = (rng.normal(size=(32, 48)) + 1j * rng.normal(size=(32, 48))).astype(np.complex64)
+            # 复乘和实数缩放对带符号零的处理不同，必须比较字节。
+            z[1:24].view(np.float32)[:] = rng.choice([-0., 0., 1., -1.], (23, 96))
+            z[0, ::2] = [1, -1, 1j, -1j] * 6
+            ls = xp.asarray(z, dtype=xp.complex64)[:, ::2]
+            edge = xp.stack((ls[:, :n], ls[:, -n:]))
+            x = xp.arange(n, dtype=xp.float32) - xp.float32((n - 1) / 2)
+            offsets = xp.stack((x - n, x + n))[:, None, :]
+            values = xp.stack((xp.abs(edge), xp.unwrap(xp.angle(edge), axis=-1).astype(xp.float32)))
+            slope = xp.sum(values * x, axis=-1, keepdims=True) / xp.sum(x * x)
+            mag, angle = xp.mean(values, axis=-1, keepdims=True) + slope * offsets
+            expected = mag * xp.exp(xp.complex64(1j) * angle)
+            self.assertEqual(to_host(expected).tobytes(), to_host(_virtual_edges(ls, n)).tobytes())
+        with self.assertRaises(ValueError):
+            _virtual_edges(ls, ls.shape[-1] + 1)
+
     def test_short_uci_batch_matches_individual_decisions(self):
         from srsran_cupy.channel_processors._ul_uci_short import decode_blocks
 
@@ -229,6 +324,23 @@ decode_short(xp.asarray([120, 120], dtype=xp.int8), 1, 2)
 
 
 class TestUlOfficial(unittest.TestCase):
+    def test_capture_restores_gc_on_error(self):
+        from contextlib import nullcontext
+        from unittest.mock import patch
+        from srsran_cupy.channel_processors import _audit_graph as graph
+
+        # 模拟分配失败，不依赖实机或特定的 GC 触发时刻。
+        with patch.object(graph, 'xp') as backend, patch.object(graph, 'gc') as collector:
+            backend.cuda.using_allocator.side_effect = lambda _: nullcontext()
+            for enabled in (True, False):
+                collector.reset_mock()
+                collector.isenabled.return_value = enabled
+                with self.assertRaisesRegex(RuntimeError, 'capture failed'):
+                    with graph._capture_workspace(None):
+                        raise RuntimeError('capture failed')
+                self.assertEqual(collector.disable.call_count, int(enabled))
+                self.assertEqual(collector.enable.call_count, int(enabled))
+
     def test_scoped_audit_replay(self):
         from contextlib import nullcontext
         from unittest.mock import patch
@@ -249,12 +361,19 @@ class TestUlOfficial(unittest.TestCase):
             with guard:
                 first = pusch_rx(grid, cfg)
                 second = pusch_rx(changed, cfg)
+            # 阶段数组可写，修改历史滤波系数不能污染图持有的固定参数。
+            key = 'front_rx_port0_estimator_filter'
+            scratch = pusch_rx(grid, cfg)
+            scratch.stages[key].fill(0)
+            third = pusch_rx(grid, cfg)
+            self.assertFalse(bool(xp.any(scratch.stages[key])))
+            np.testing.assert_array_equal(to_host(expected.stages[key]), to_host(third.stages[key]))
             if GPU:
                 with self.assertRaises(RuntimeError), audit_replay(cfg):
                     self.fail('nested session')
             alt, raw_alt, _ = fixture('pusch', 2)
             self.assertTrue(pusch_rx(xp.asarray(raw_alt), alt).tb_crc_ok)
-        for ref, actual in ((expected, first), (other, second)):
+        for ref, actual in ((expected, first), (other, second), (expected, third)):
             self.assertEqual(ref.diagnostics, actual.diagnostics)
             self.assertEqual(ref.stages.keys(), actual.stages.keys())
             for key, value in ref.stages.items():

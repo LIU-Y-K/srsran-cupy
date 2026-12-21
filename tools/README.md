@@ -150,3 +150,19 @@ python tools/vectors/channel_coding/generate_polar_reference.py "$UPSTREAM"
 - 先冻结计划 `{"count":2,"tb_bits":336}`。样本文件每行一个 JSON 对象，`id` 为 0 至 `count-1`，可乱序，不允许漏记或重复。上游负责逐位对比、输入指纹和实际后端核验；不同配置、失败运行不得混入。
 - `quality` 的完整输出示例为 `{"id":0,"state":"complete","crc_ok":true,"error_bits":1}`，本例为 CRC 误检，算一个错块。无完整输出写 `{"id":1,"state":"missing"}`，计入 BLER 但不进入 BER 分母。两行合计 BLER 为 1，BER 为 1/336。Wilson 区间仅适用于独立样本。
 - `delivery` 计划再给出正整数 `period_ns`、`deadline_ns`。首个计划到达为 0，后续为 `id * period_ns`。每行须给相对同一起点的终态时刻 `end_ns`，丢弃和超时的 `state` 分别为 `dropped`、`timeout`，均不提供 CRC 或错误位数。例：`{"id":1,"state":"dropped","end_ns":1000000}`。响应时延分位数仅含已完成项，超期和按时正确交付以全体到达为分母。按时有效吞吐量包括尾部丢弃及超时结算占用的时间。
+
+## SISO 整链阶段诊断
+
+在独立 Python 进程中运行，每次指定一个后端和新的输出目录。显式选择 CuPy 时必须有可用 GPU。默认上下行都跑，也可用 `--direction pdsch` 或 `--direction pusch` 单选。目录已存在时拒绝覆盖。
+
+```sh
+python -I -B tools/stage_timing.py artifacts/stages-cpu --backend numpy --warmup 2 --count 10
+python -I -B tools/stage_timing.py artifacts/stages-gpu --backend cupy --warmup 2 --count 10
+```
+
+复用 [RFC 0007 波形入口](../bench/channel_processors/link.py) 的 PDSCH 1 和 PUSCH 0、单层 QPSK、单位信道、无噪声。每个时隙用同一 TB 先跑无探针设备常驻整链 `resident`，再跑带同步探针的 `traced`。两次均从已就绪的 TB 发起，经过网格、OFDM、时域信道和实际接收链。外部上传、结果回传和核对在计时外。逐次核对同端 IQ 形状、类型与哈希、恢复载荷、CRC 和迭代数。默认种子 37262220，样本 i 使用 seed+i，预热另用后续种子。跨端 IQ 受 FFT 舍入影响，不能直接认定逐字节相同。
+
+- `plan.json` 留存版本、配置、源码摘要和本端允许缺席的可选调用 `optional_calls`。`samples.jsonl` 负编号为预热，事件中的 parent 为本行父事件索引，start 为相对首事件的纳秒偏移，ns 包含子调用，self_ns 扣除直接子调用，仍含调度、探针和未单列的工作。异常保留已写行，缺失必经边界或路径变化会报错。
+- `stages.csv` 每条路径每槽先合计重复调用，再按槽统计中位数、P95、P99、最大值与自身耗时中位数，单位 ms。上下行分开。发送端包含分段、CRC、LDPC、速率匹配、Gold、加扰、调制、层映射、预编码、数据与 DMRS 映射。接收端包含导频、LS、CFO、平滑、噪声、插值、均衡、软解调、解扰、速率恢复、译码与 CRC。上行另列 DC 处理（`estimate_ports/dc_mask`）、端口审计（`estimate_ports/port_audit/_audit_arrays`，按 [#59](https://github.com/Triwalt/srsran-cupy/pull/59) 拆分后的函数边界）和 UCI 解复用。本诊断走常规入口，不开启 `audit_replay`。
+- 适配 [#59](https://github.com/Triwalt/srsran-cupy/pull/59) 后，CuPy 路径会按线程、设备和流复用 2 号对象并在融合核内计算 QPSK 物理 LLR；因每槽先执行无探针 `baseline`，后续 `traced` 中 2 号构造器和 `demap` 仅作为 `optional_calls`（触发时仍记入耗时），核心方法调用与必经阶段继续严格校验。NumPy 端每槽新建对象并调用 `demap`，仍按必经项核对。
+- 当前线程使用 CPython 调用和行事件，内联边界按赋值目标从源码解析，重构后需核对。与调试器或覆盖追踪分开运行。GPU 在各边界同步，探针会改变执行耗时。父子项重叠，不能相加推算整链、直接除以无探针耗时计算占比或用短测判断实时达标。独立模块基准、正式整链计时与本诊断分别运行。

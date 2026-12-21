@@ -111,21 +111,25 @@ def recover(llr, meta):
     if len(blocks) != meta['C']:
         raise ValueError('public LDPC receive segment count differs')
     recovered = xp.zeros((meta['C'], meta['N']+2*meta['Zc']), dtype=xp.float32)
+    decoder_inputs = []
     for block, cb in zip(blocks, meta['codeblocks']):
         validate_metadata(block.metadata, meta, cb)
         # new_data=True prevents cross-call combining. Module 6 nevertheless
         # retains a copy in its own HARQ cache; this adapter never consumes it.
         result = ldpc.rate_dematch(block.llrs, block.metadata, new_data=True)
+        # 公共译码直接消费原始 int8。含前 2Z 穿孔位的 float32 副本只用于阶段审计。
+        decoder_inputs.append(result.llrs)
         recovered[cb['index'], 2*meta['Zc']:] = result.llrs
-    return recovered
+    return recovered, decoder_inputs
 
 
-def decode(recovered, meta, maxiter, early):
+def decode(inputs, meta, maxiter, early):
     config = ldpc.DecoderConfig(meta['base_graph'], meta['Zc'],
         nof_filler_bits=meta['F'],
         nof_crc_bits=meta['cb_crc_bits'] or meta['tb_crc_bits'],
         max_iterations=maxiter, early_termination=early)
     # Single-codeblock calls preserve independent stopping and iteration counts.
-    results = tuple(ldpc.decode(row[2*meta['Zc']:].astype(xp.int8), config)
-                    for row in recovered)
-    return xp.stack([result.bits for result in results]), results
+    results = tuple(ldpc.decode(row, config) for row in inputs)
+    bits = (results[0].bits[None, :] if len(results) == 1 else
+            xp.stack([result.bits for result in results]))
+    return bits, results

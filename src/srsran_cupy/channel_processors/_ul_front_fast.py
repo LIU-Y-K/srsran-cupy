@@ -19,53 +19,64 @@ from ._ul_dsp import _RC, _symbol_epochs
 from ._public_estimation import estimate as public_estimate
 
 
-def _virtual(edge, at_start):
-    n = edge.shape[-1]
+def _virtual_edges(ls, n):
+    """同时外推左右两端的虚拟导频，返回 [带边, 端口, 导频]。"""
+    edge = cp.stack((ls[:, :n], ls[:, -n:]))
     x = cp.arange(n, dtype=cp.float32)
     centered = x - cp.float32((n - 1) / 2)
     denominator = cp.sum(centered * centered)
     amplitude = cp.abs(edge)
     phase = cp.unwrap(cp.angle(edge), axis=-1).astype(cp.float32)
-    offsets = x + cp.float32(-n if at_start else n)
-    result = []
-    for values in (amplitude, phase):
-        mean = cp.mean(values, axis=-1, keepdims=True)
-        slope = cp.sum(values * centered, axis=-1, keepdims=True) / denominator
-        result.append(mean + slope * (offsets - cp.float32((n - 1) / 2)))
+    # 只沿导频轴展开相位和拟合，避免两端或不同端口相互影响。
+    offsets = cp.stack((centered - n, centered + n))[:, None, :]
+    values = cp.stack((amplitude, phase))
+    mean = cp.mean(values, axis=-1, keepdims=True)
+    slope = cp.sum(values * centered, axis=-1, keepdims=True) / denominator
+    result = mean + slope * offsets
     return (result[0] * cp.exp(cp.complex64(1j) * result[1])).astype(cp.complex64)
 
 
-def estimate_ports(grid, cfg, pilots, pl, pk, noise_floor):
-    """调用 5 号公开估计器，并保留原有逐端口审计阶段。
+def _audit_constants(cfg):
+    epochs = _symbol_epochs(cfg.numerology)
+    dmrs_epochs = epochs[cp.asarray(cfg.dmrs_symbols, dtype=cp.int32)]
+    half = (min(cfg.rb_count, 3) * 10 + 1) // 2 // 2
+    coefs = cp.asarray(_RC[15 - half * 2:15 + half * 2 + 1:2], dtype=cp.float32)
+    coefs /= cp.sum(coefs)
+    return dmrs_epochs, half, coefs
 
-    审计阶段沿用原计算顺序；公开接口结果直接驱动均衡与译码。
-    """
+
+def _audit_arrays(received, cfg, pilots, constants, plans=None):
+    """重算公开估计器未返回的中间量，按端口批量保留。"""
     ports = cfg.rx_ports
-    public = public_estimate(grid[cp.asarray(ports)], vars(cfg), pilots, noise_floor)
     count, width = len(cfg.dmrs_symbols), cfg.rb_count * 6
-    received = grid[cp.asarray(ports)[:, None], pl[None, :], pk[None, :]].reshape(len(ports), count, width)
+    dmrs_epochs, half, coefs = constants
+    # 按端口连续存放，保持 NumPy 在导频轴上的归约顺序。
+    received = cp.ascontiguousarray(received).reshape(len(ports), count, width)
     reference = pilots.reshape(count, width)
     pilot_energy = reference.real * reference.real + reference.imag * reference.imag
     products = received * cp.conj(reference) / pilot_energy
-    epochs = _symbol_epochs(cfg.numerology)
-    dmrs_epochs = epochs[cp.asarray(cfg.dmrs_symbols, dtype=cp.int32)]
     cfo = cp.zeros(len(ports), dtype=cp.float32)
     if count > 1:
         phase = cp.angle(cp.sum(products[:, 1] * cp.conj(products[:, 0]), axis=-1))
         cfo = (phase / (cp.float32(2 * math.pi) * (dmrs_epochs[1] - dmrs_epochs[0]))).astype(cp.float32)
     rotations = cp.exp(-cp.complex64(2j * math.pi) * dmrs_epochs[None, :] * cfo[:, None]).astype(cp.complex64)
     ls = cp.mean(products * rotations[:, :, None], axis=1).astype(cp.complex64)
-    half = (min(cfg.rb_count, 3) * 10 + 1) // 2 // 2
-    coefs = cp.asarray(_RC[15 - half * 2:15 + half * 2 + 1:2], dtype=cp.float32)
-    coefs /= cp.sum(coefs)
     nvirtual = 6 if cfg.rb_count == 1 else min(12, half)
-    enlarged = cp.concatenate((_virtual(ls[:, :nvirtual], True), ls,
-                               _virtual(ls[:, -nvirtual:], False)), axis=1)
+    edges = _virtual_edges(ls, nvirtual)
+    enlarged = cp.concatenate((edges[0], ls, edges[1]), axis=1)
     if _choose_conv_method is not None and _choose_conv_method(enlarged[0], coefs, 'same') == 'fft':
         fft_size = next_fast_len(enlarged.shape[-1] + coefs.size - 1)
-        spectrum = cp.fft.fft(enlarged, fft_size, axis=-1)
-        filter_spectrum = cp.fft.fft(coefs, fft_size)
-        convolution = cp.fft.ifft(spectrum * filter_spectrum, fft_size, axis=-1)
+        if plans is None:
+            spectrum = cp.fft.fft(enlarged, fft_size, axis=-1)
+            filter_spectrum = cp.fft.fft(coefs, fft_size)
+            convolution = cp.fft.ifft(spectrum * filter_spectrum, fft_size, axis=-1)
+        else:
+            with plans[0]:
+                spectrum = cp.fft.fft(enlarged, fft_size, axis=-1)
+            with plans[1]:
+                filter_spectrum = cp.fft.fft(coefs, fft_size)
+            with plans[0]:
+                convolution = cp.fft.ifft(spectrum * filter_spectrum, fft_size, axis=-1)
         filtered = convolution[:, half + nvirtual:half + nvirtual + width].astype(cp.complex64)
     else:
         filtered = cp.stack([cp.convolve(edge, coefs, 'same')[nvirtual:nvirtual + width]
@@ -75,13 +86,35 @@ def estimate_ports(grid, cfg, pilots, pl, pk, noise_floor):
     raw_noise = (cp.sum(cp.abs(residual) ** 2, axis=(1, 2)) / cp.float32(count * width - 1)).astype(cp.float32)
     rsrp = (cp.mean(cp.abs(filtered) ** 2, axis=-1) * cp.mean(pilot_energy)).astype(cp.float32)
     upstream_noise = cp.maximum(raw_noise, rsrp * cp.float32(1e-10))
-    noise = public.noise_variances
-    # 公开接口不暴露 LS/滤波中间量；以上仅独立重算原有审计阶段。
-    # 真正送入后级的信道和噪声均来自公开返回值，不能以私有结果修正。
     frequency = cp.empty((len(ports), width * 2), dtype=cp.complex64)
     frequency[:, ::2] = filtered
     frequency[:, 1:-1:2] = filtered[:, :-1] + (filtered[:, 1:] - filtered[:, :-1]) * cp.float32(.5)
     frequency[:, -1] = filtered[:, -1]
+    return received, pilot_energy, ls, filtered, coefs, frequency, raw_noise, upstream_noise, rsrp, residual
+
+
+def _audit_ports(received, cfg, pilots, stages):
+    """常规调用不建图，只有显式作用域内匹配的配置会重放。"""
+    arrays = None
+    if GPU:
+        from ._audit_graph import replay_if_active
+        arrays = replay_if_active(received, cfg, pilots)
+    if arrays is None:
+        arrays = _audit_arrays(received, cfg, pilots, _audit_constants(cfg))
+    received, pilot_energy, ls, filtered, coefs, frequency, raw_noise, upstream_noise, rsrp, residual = arrays
+    for i, port in enumerate(cfg.rx_ports):
+        per_port = dict(dmrs_received=received[i].ravel(), dmrs_reference=pilots,
+                        dmrs_pilot_energy=pilot_energy.ravel(), dmrs_ls=ls[i], dmrs_filtered=filtered[i],
+                        estimator_filter=coefs, channel_frequency_complex64=frequency[i],
+                        noise_raw=raw_noise[i], noise_upstream=upstream_noise[i], rsrp=rsrp[i],
+                        dmrs_residual=residual[i].ravel())
+        stages.update({f'rx_port{port}_{key}': cp.asarray(value) for key, value in per_port.items()})
+
+
+def estimate_ports(selected, cfg, pilots, received, noise_floor, *, audit=True):
+    """输入已按 rx_ports 排列。两种模式都只用公共接口结果驱动均衡。"""
+    public = public_estimate(selected, vars(cfg), pilots, noise_floor)
+    noise = public.noise_variances
     h = public.channel_estimates[:, 0]
     cfo = public.cfo_normalized[:, 0]
     h_before_dc = h.copy()
@@ -89,15 +122,11 @@ def estimate_ports(grid, cfg, pilots, pl, pk, noise_floor):
         # DC 只将信道置零；保留 RE 位置及 G，供后续以擦除处理。
         h[:, :, cfg.dc_position] = 0
     stages = {}
-    for i, port in enumerate(ports):
-        per_port = dict(dmrs_received=received[i].ravel(), dmrs_reference=pilots,
-                        dmrs_pilot_energy=pilot_energy.ravel(), dmrs_ls=ls[i], dmrs_filtered=filtered[i],
-                        estimator_filter=coefs, channel_frequency_complex64=frequency[i],
-                        channel_before_dc=h_before_dc[i:i + 1], channel_estimate=h[i:i + 1],
-                        noise_raw=raw_noise[i], noise_upstream=upstream_noise[i],
-                        noise_variance=noise[i], rsrp=rsrp[i], cfo_normalized=cfo[i],
-                        dmrs_residual=residual[i].ravel())
-        # NumPy 的索引会产生 scalar，统一包成 0 维数组，保持阶段数组契约。
+    if audit:
+        _audit_ports(received, cfg, pilots, stages)
+    for i, port in enumerate(cfg.rx_ports):
+        per_port = dict(channel_before_dc=h_before_dc[i:i + 1], channel_estimate=h[i:i + 1],
+                        noise_variance=noise[i], cfo_normalized=cfo[i])
         stages.update({f'rx_port{port}_{key}': cp.asarray(value) for key, value in per_port.items()})
     return h, noise, stages
 

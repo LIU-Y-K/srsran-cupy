@@ -2,7 +2,46 @@
 
 from dataclasses import dataclass
 
-from ..common.backend import xp
+from ..common.backend import GPU, xp
+
+
+if GPU:
+    # 一个时隙最多 14 个符号，每个编号占 4 位，两个列表都能分别放进 uint64。
+    # 直接传标量参数，不为短符号列表分配和上传临时设备数组。
+    _coordinates = xp.RawKernel(r'''
+    extern "C" __global__ void coordinates(
+        unsigned long long rows, unsigned long long pilots, int k0, int width,
+        int data_size, int pilot_size, int layers, int* dl, int* dk, int* pl, int* pk)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i < data_size) {
+            dl[i] = (rows >> (4 * (i / width))) & 15;
+            dk[i] = k0 + i % width;
+        }
+        if (i < pilot_size) {
+            int per_symbol = width / 2;
+            pl[i] = (pilots >> (4 * (i / per_symbol))) & 15;
+            int k = k0 + 2 * (i % per_symbol);
+            for (int p = 0; p < layers; ++p)
+                pk[p * pilot_size + i] = k + p / 2;
+        }
+    }
+    ''', 'coordinates')
+
+
+def _contiguous_plan(rows, symbols, k0, width, layers, qm):
+    def pack(indices):
+        return xp.uint64(sum(s << (4 * i) for i, s in enumerate(indices)))
+
+    n, m = len(rows) * width, len(symbols) * (width // 2)
+    dl = xp.empty(n, xp.int32)
+    dk = xp.empty(n, xp.int32)
+    pl = xp.empty(m, xp.int32)
+    pk = xp.empty((layers, m), xp.int32)
+    _coordinates(((max(n, m) + 127) // 128,), (128,),
+                 (pack(rows), pack(symbols), xp.int32(k0), xp.int32(width),
+                  xp.int32(n), xp.int32(m), xp.int32(layers), dl, dk, pl, pk))
+    return ResourcePlan(dl, dk, pl, pk, n * layers * qm)
 
 
 @dataclass(frozen=True)
@@ -49,24 +88,34 @@ def plan_resources(cfg):
     # rb_start 相对 BWP，预留 RE 的 RB 编号和输出的子载波坐标都从 Point A 算起。
     k0 = 12 * (bwp + rb)
     k1 = k0 + 12 * count
-    mask = xp.zeros((14, 12 * width), dtype=xp.bool_)
-    mask[start:end, k0:k1] = True
-    for s in symbols:
-        mask[s, k0:k1:(1 if cdm == 2 else 2)] = False
-    for pattern in cfg.get("reserved", ()):
-        begin = _integer(pattern["rb_begin"], 0, width - 1, "rb_begin")
-        stop = _integer(pattern["rb_end"], begin + 1, width, "rb_end")
-        step = _integer(pattern["rb_stride"], 1, 275, "rb_stride")
-        for s in pattern["symbols"]:
-            _integer(s, 0, 13, "reserved symbol")
-            for offset in pattern["re_offsets"]:
-                _integer(offset, 0, 11, "RE offset")
-                mask[s, 12 * begin + offset:12 * stop:12 * step] = False
-
-    # DC 对应的软信息由接收前端擦除，不能在这里删掉位置，否则后续比特都会错位。
-    data_l, data_k = (a.astype(xp.int32) for a in xp.nonzero(mask))
-    if not data_l.size:
-        raise ValueError("empty data allocation")
+    reserved = cfg.get("reserved", ())
+    # DC 对应的软信息由接收前端擦除，规划时始终保留其位置。
+    if cdm == 2 and type(reserved) in (list, tuple) and not reserved:
+        # 整个导频符号都不承载数据，直接展开笛卡尔积，避免 nonzero 同步设备。
+        rows = [s for s in range(start, end) if s not in symbols]
+        if not rows:
+            raise ValueError("empty data allocation")
+        if GPU:
+            return _contiguous_plan(rows, symbols, k0, k1 - k0, layers, qm)
+        data_l = xp.repeat(xp.asarray(rows, dtype=xp.int32), k1 - k0)
+        data_k = xp.tile(xp.arange(k0, k1, dtype=xp.int32), len(rows))
+    else:
+        mask = xp.zeros((14, 12 * width), dtype=xp.bool_)
+        mask[start:end, k0:k1] = True
+        for s in symbols:
+            mask[s, k0:k1:(1 if cdm == 2 else 2)] = False
+        for pattern in reserved:
+            begin = _integer(pattern["rb_begin"], 0, width - 1, "rb_begin")
+            stop = _integer(pattern["rb_end"], begin + 1, width, "rb_end")
+            step = _integer(pattern["rb_stride"], 1, 275, "rb_stride")
+            for s in pattern["symbols"]:
+                _integer(s, 0, 13, "reserved symbol")
+                for offset in pattern["re_offsets"]:
+                    _integer(offset, 0, 11, "RE offset")
+                    mask[s, 12 * begin + offset:12 * stop:12 * step] = False
+        data_l, data_k = (a.astype(xp.int32) for a in xp.nonzero(mask))
+        if not data_l.size:
+            raise ValueError("empty data allocation")
     pilot_l = xp.repeat(xp.asarray(symbols, dtype=xp.int32), 6 * count)
     even = xp.tile(xp.arange(k0, k1, 2, dtype=xp.int32), len(symbols))
     pilot_k = xp.stack([even + port // 2 for port in range(layers)])

@@ -72,8 +72,11 @@ def pusch_rx(grid,cfg):
     return _pusch_rx(grid, cfg, allow_empty=False)
 
 
-def _pusch_rx(grid, cfg, *, allow_empty):
+def _pusch_rx(grid, cfg, *, allow_empty, audit=True):
     """上游空接收对照可把全零网格当作完整擦除，公共入口仍严格拒绝。"""
+    # 仅内部性能实验可省略独立重算，公共入口始终要求完整审计。
+    if type(audit) is not bool:
+        raise TypeError('audit must be bool')
     shape=validate(cfg)
     if not isinstance(grid,cp.ndarray) or grid.dtype!=cp.complex64:
         raise TypeError('PUSCH grid must be complex64 on the selected backend')
@@ -82,7 +85,7 @@ def _pusch_rx(grid, cfg, *, allow_empty):
     # receive 会先检查整个网格的有限性，再提取 RE，避免遗漏未分配区域的非法值。
     from ._ul_front import receive
     from .uci import demux_decode
-    llr,gold,front,radio=receive(grid,cfg,allow_empty=allow_empty)
+    llr,gold,front,radio=receive(grid,cfg,allow_empty=allow_empty,audit=audit)
     qm=QMS[cfg['modulation']]
     total=12*cfg['rb_count']*(cfg['nof_symbols']-len(cfg['dmrs_symbols']))*qm
     if llr.shape!=(total,) or gold.shape!=(total,) or llr.dtype!=cp.int8 or gold.dtype!=cp.uint8:

@@ -23,6 +23,163 @@ def fixture(direction, index):
 
 
 class TestUlPrimitives(unittest.TestCase):
+    def test_short_uci_batch_matches_individual_decisions(self):
+        from srsran_cupy.channel_processors._ul_uci_short import decode_blocks
+
+        rng = np.random.default_rng(1603)
+        for q in (2, 4, 6, 8):
+            blocks = [(xp.zeros(32, xp.int8), 1),
+                      (xp.full(48, 120, xp.int8), 2),
+                      (xp.asarray(rng.integers(-120, 121, 256, dtype=np.int8))[::2], 11)]
+            for count in range(4):
+                result = decode_blocks(blocks[:count], q)
+                self.assertEqual(len(result), count)
+                for (x, n), actual in zip(blocks, result):
+                    expected = decode_short(x, n, q)
+                    self.assertEqual(actual[1:], expected[1:])
+                    np.testing.assert_array_equal(to_host(actual[0]), to_host(expected[0]))
+
+    def test_short_uci_order_ties_and_metric(self):
+        from srsran_cupy.channel_processors._ul_uci_short import _BASIS
+
+        rng = np.random.default_rng(1515)
+        for n in range(1, 12):
+            for q in (2, 4, 6, 8):
+                period = q if n == 1 else 3*q if n == 2 else 32
+                llr = rng.integers(-120, 121, size=3*period+1, dtype=np.int8)
+                # 独立按接收顺序合并，第一列特意触发饱和再反向抵消。
+                llr[::period] = [120, 120, -120, -1]
+                v = np.zeros(period, np.int32)
+                for j, value in enumerate(llr):
+                    k = j % period
+                    v[k] = max(-120, min(120, int(v[k]) + int(value)))
+                if n == 1:
+                    expected, metric = [1], 1.0
+                else:
+                    if n == 2:
+                        v = np.array([v[0]+v[q+1], v[1]+v[2*q], v[q]+v[2*q+1]])
+                        basis = [[1, 0, 1], [0, 1, 1]]
+                    else:
+                        basis = _BASIS[:n]
+                    words = (np.arange(1 << n)[:, None] >> np.arange(n)) & 1
+                    scores = (1 - 2 * ((words @ basis) % 2)) @ v
+                    expected = words[scores.argmax()]
+                    peak = int(scores.max())**2
+                    den = len(v)*int(v @ v) - peak
+                    metric = (len(v)-1)*peak/den if den else 1e30
+                # 非连续视图也应按逻辑顺序读取。
+                bits, valid, measured = decode_short(xp.asarray(llr.repeat(2))[::2], n, q)
+                np.testing.assert_array_equal(to_host(bits), expected)
+                self.assertAlmostEqual(measured, metric, delta=abs(metric)*2e-7)
+                self.assertEqual(valid, metric > (0, 0, 12, 14, 16, 18, 20, 22, 24, 26, 29)[n-1])
+
+        # 所有奇数编号的候选在首列同分，应选择编号 1。
+        one = xp.zeros(32, xp.int8)
+        one[0] = -120
+        bits, valid, metric = decode_short(one, 11, 8)
+        np.testing.assert_array_equal(to_host(bits), [1] + [0]*10)
+        self.assertFalse(valid)
+        self.assertEqual(metric, 1.0)
+
+    def test_short_uci_uses_original_gold_positions(self):
+        from srsran_cupy.channel_processors.uci import allocation, demux_decode
+
+        cfg, _, _ = fixture('pusch', 16)
+        rng = np.random.default_rng(1421)
+        for modulation, q in [('QPSK', 2), ('16QAM', 4), ('64QAM', 6), ('256QAM', 8)]:
+            for bits in (1, 2):
+                case = dict(cfg, modulation=modulation, uci_harq_bits=bits)
+                size = allocation(case)[1]['input_bits']
+                llr = rng.integers(-120, 121, size=size, dtype=np.int8)
+                gold = rng.integers(0, 2, size=size, dtype=np.uint8)
+                stages = demux_decode(xp.asarray(llr), xp.asarray(gold), case)[-2]
+                idx = to_host(stages['harq_re'])
+                self.assertGreater(idx.size, 0)
+                expected = llr.reshape(-1, q)[idx].copy()
+                g = gold.reshape(-1, q)[idx]
+                if bits == 1:
+                    expected[g[:, 0] != g[:, 1], 1] *= -1
+                expected[:, 2:] *= np.where(g[:, 2:], -1, 1).astype(np.int8)
+                np.testing.assert_array_equal(to_host(stages['harq_llr']), expected.ravel())
+
+    def test_float32_power_gate(self):
+        from srsran_cupy.channel_processors._public_estimation import _mask_channel
+
+        # 2**-63 的平方恰好是 float32 最小正规数，等号也应擦除。
+        t = np.float32(2.0 ** -63)
+        above = np.nextafter(t, np.float32(1))
+        for ports in (1, 2, 4):
+            h = np.zeros((ports, 8), dtype=np.complex64)
+            h[-1] = [0, t, above, 2j*t, 2.0**65, np.inf, np.nan, t]
+            if ports > 1:
+                h[0, -1] = t
+            expected = h.copy()
+            expected[:, [0, 1, 4, 5, 6]] = 0
+            if ports == 1:
+                expected[:, -1] = 0
+            # 非连续的接收端口视图也须按 RE 合计功率。
+            source = xp.asarray(h.T.copy()).T
+            with np.errstate(over='ignore', invalid='ignore'):
+                actual = _mask_channel(source)
+            np.testing.assert_array_equal(to_host(actual), expected)
+            np.testing.assert_array_equal(to_host(source), h)
+
+    def test_grid_checks_before_and_after_bf16(self):
+        cfg, raw, _ = fixture('pusch', 0)
+        grid = xp.zeros_like(xp.asarray(raw))
+        grid[-1, -1, -1] = complex(0, np.inf)
+        with self.assertRaisesRegex(ValueError, 'nonfinite'):
+            pusch_rx(grid, cfg)
+        grid.fill(xp.complex64(2.0 ** -140))
+        with self.assertRaisesRegex(ValueError, 'DMRS energy'):
+            pusch_rx(grid, cfg)
+
+    def test_estimator_result_checks_all_ports(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from srsran_cupy.channel_processors import _public_estimation as bridge
+
+        cfg, grid, _ = fixture('pusch', 2)
+        x = xp.asarray(grid)
+        pilots = xp.ones(len(cfg['dmrs_symbols']) * cfg['rb_count'] * 6, xp.complex64)
+        h = xp.zeros((x.shape[0], 1, *x.shape[1:]), xp.complex64)
+        noise = xp.ones(x.shape[0], xp.float32)
+        result = SimpleNamespace(channel_estimates=h, noise_variances=noise)
+        with patch.object(bridge.channel_estimation, 'estimate_channel', return_value=result):
+            with self.assertRaisesRegex(ValueError, 'finite channel'):
+                bridge.estimate(x, cfg, pilots, 1e-6)
+            h[-1, 0, -1, -1] = 1j
+            self.assertIs(bridge.estimate(x, cfg, pilots, 1e-6), result)
+            for bad in (np.nan, np.inf, -np.inf):
+                h[0, 0, 0, 0] = complex(0, bad)
+                with self.assertRaisesRegex(ValueError, 'finite channel'):
+                    bridge.estimate(x, cfg, pilots, 1e-6)
+            h[0, 0, 0, 0] = 0
+            for bad in (0, -1, np.inf, np.nan):
+                noise[-1] = bad
+                with self.assertRaisesRegex(ValueError, 'nonpositive or nonfinite noise'):
+                    bridge.estimate(x, cfg, pilots, 1e-6)
+
+    def test_virtual_edges_linear_amplitude_and_wrapped_phase(self):
+        from srsran_cupy.channel_processors._ul_front_fast import _virtual_edges
+
+        for width, n in ((6, 6), (12, 5), (18, 7)):
+            for ports in (1, 2, 4):
+                with self.subTest(width=width, ports=ports):
+                    p = np.arange(ports)[:, None]
+
+                    def pilots(k):
+                        amplitude = 1 + 0.1 * p + 0.015 * k
+                        phase = (2.9 + 0.42 * k) * (-1) ** p + 0.3 * p
+                        return amplitude * np.exp(1j * phase)
+
+                    ls = xp.asarray(pilots(np.arange(width)), dtype=xp.complex64)
+                    edges = _virtual_edges(ls, n)
+                    expected = np.stack((pilots(np.arange(-n, 0)),
+                                         pilots(np.arange(width, width + n))))
+                    self.assertEqual(edges.dtype, xp.complex64)
+                    np.testing.assert_allclose(to_host(edges), expected, atol=5e-6, rtol=0)
+
     def test_saturation_order_and_empty_observation(self):
         # 每次叠加均饱和，120+120-120 的最终结果为 0，单比特零值判 1。
         llr = xp.asarray([120, 0, 120, 0, -120, 0], dtype=xp.int8)
@@ -72,6 +229,43 @@ decode_short(xp.asarray([120, 120], dtype=xp.int8), 1, 2)
 
 
 class TestUlOfficial(unittest.TestCase):
+    def test_scoped_audit_replay(self):
+        from contextlib import nullcontext
+        from unittest.mock import patch
+        from srsran_cupy.channel_processors import _ul_front_fast as fast
+        from srsran_cupy.channel_processors._audit_graph import audit_replay
+
+        cfg, raw, _ = fixture('pusch', 0)
+        grid = xp.asarray(raw)
+        expected = pusch_rx(grid, cfg)
+        changed = grid * xp.complex64(0.72 + 0.31j)
+        other = pusch_rx(changed, cfg)
+        if GPU and fast._choose_conv_method is None:
+            with self.assertRaises(NotImplementedError), audit_replay(cfg):
+                self.fail('missing selector must reject explicit graph preparation')
+            return
+        with audit_replay(cfg):
+            guard = patch.object(fast, '_audit_arrays', side_effect=AssertionError) if GPU else nullcontext()
+            with guard:
+                first = pusch_rx(grid, cfg)
+                second = pusch_rx(changed, cfg)
+            if GPU:
+                with self.assertRaises(RuntimeError), audit_replay(cfg):
+                    self.fail('nested session')
+            alt, raw_alt, _ = fixture('pusch', 2)
+            self.assertTrue(pusch_rx(xp.asarray(raw_alt), alt).tb_crc_ok)
+        for ref, actual in ((expected, first), (other, second)):
+            self.assertEqual(ref.diagnostics, actual.diagnostics)
+            self.assertEqual(ref.stages.keys(), actual.stages.keys())
+            for key, value in ref.stages.items():
+                self.assertEqual(to_host(value).tobytes(), to_host(actual.stages[key]).tobytes(), key)
+        first.stages['front_rx_port0_dmrs_ls'].fill(0)
+        for ref, actual in ((expected, first), (other, second)):
+            for key in ('front_rx_port0_dmrs_filtered', 'front_rx_port0_dmrs_residual'):
+                self.assertEqual(to_host(ref.stages[key]).tobytes(), to_host(actual.stages[key]).tobytes())
+        np.testing.assert_array_equal(to_host(other.stages['front_rx_port0_dmrs_ls']),
+                                      to_host(second.stages['front_rx_port0_dmrs_ls']))
+
     def test_front_scalar_stages_are_arrays(self):
         from srsran_cupy.channel_processors._ul_front import receive
         cfg, grid, _ = fixture('pusch', 0)
@@ -98,6 +292,34 @@ class TestUlOfficial(unittest.TestCase):
                 self.assertEqual(result.stages['data_llr'].dtype, xp.int8)
                 self.assertEqual(result.diagnostics['coding']['tb_crc_ok'], result.tb_crc_ok)
                 self.assertEqual(result.diagnostics['front']['payload_backend'], 'CuPy CUDA' if GPU else 'NumPy CPU')
+
+    def test_optional_estimator_audit(self):
+        from unittest.mock import patch
+        from srsran_cupy.channel_processors import _ul_front_fast
+        from srsran_cupy.channel_processors.ul import _pusch_rx
+
+        audit_keys = ('dmrs_received', 'dmrs_reference', 'dmrs_pilot_energy',
+                      'dmrs_ls', 'dmrs_filtered', 'estimator_filter',
+                      'channel_frequency_complex64', 'noise_raw', 'noise_upstream',
+                      'rsrp', 'dmrs_residual')
+        for index in (0, 2, 16):
+            cfg, grid, _ = fixture('pusch', index)
+            x = xp.asarray(grid)
+            full = pusch_rx(x, cfg)
+            with patch.object(_ul_front_fast, '_audit_ports', side_effect=AssertionError):
+                lite = _pusch_rx(x, cfg, allow_empty=False, audit=False)
+            omitted = {f'front_rx_port{p}_{key}' for p in cfg['rx_ports'] for key in audit_keys}
+            self.assertEqual(set(full.stages) - set(lite.stages), omitted)
+            self.assertTrue(full.tb_crc_ok and lite.tb_crc_ok)
+            self.assertEqual(full.status, lite.status)
+            for name in ('tb_bytes', 'harq', 'csi1', 'csi2'):
+                np.testing.assert_array_equal(to_host(getattr(full, name)), to_host(getattr(lite, name)))
+            for key, value in lite.stages.items():
+                np.testing.assert_array_equal(to_host(value), to_host(full.stages[key]), err_msg=key)
+        with self.assertRaises(ValueError):
+            _pusch_rx(xp.zeros_like(x), cfg, allow_empty=False, audit=False)
+        with self.assertRaises(TypeError):
+            _pusch_rx(x, cfg, allow_empty=False, audit=None)
 
     def test_invalid_grid_and_config(self):
         cfg, grid, _ = fixture('pusch', 0)

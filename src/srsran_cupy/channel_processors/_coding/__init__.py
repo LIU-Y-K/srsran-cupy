@@ -313,20 +313,22 @@ def decode_transport_block(descrambled_llr_int8, cfg, G, *, options=None):
     recovery_restriction=(restriction if not public_decode else
         _public_ldpc.recovery_restriction(descrambled_llr_int8,meta))
     public_recovery=recovery_restriction is None
-    recovered_batch=(_public_ldpc.recover(descrambled_llr_int8,meta) if public_recovery else
-        _recover_batch(descrambled_llr_int8,meta))
+    if public_recovery:
+        recovered_batch,decoder_inputs=_public_ldpc.recover(descrambled_llr_int8,meta)
+    else:
+        recovered_batch=_recover_batch(descrambled_llr_int8,meta)
+        if public_decode:
+            # 仅保序饱和恢复接公共译码时需要转换，丢弃前 2Z 穿孔位。
+            decoder_inputs=recovered_batch[:,2*meta['Zc']:].astype(cp.int8)
     if public_decode:
-        decoded_batch,public_results=_public_ldpc.decode(recovered_batch,meta,maxiter,early)
+        decoded_batch,public_results=_public_ldpc.decode(decoder_inputs,meta,maxiter,early)
         decode_info=None
     else:
         decoded_batch,decode_info=_decode_batch(recovered_batch,meta['base_graph'],meta['Zc'],
             meta['Kprime'],meta['C'],maxiter,early)
-    crc_status=cp.empty(meta['C']+1,dtype=cp.int32)
     if meta['C']>1:
-        crc_status[:meta['C']]=_public_crc_check(
+        cb_status=_public_crc_check(
             decoded_batch[:,:meta['Kprime']],'CRC24B',xp=cp)
-    else:
-        crc_status[0]=1
     for cb in meta['codeblocks']:
         r=cb['index']; recovered=recovered_batch[r]; decoded=decoded_batch[r]
         data=decoded[:meta['Kprime']]
@@ -334,9 +336,12 @@ def decode_transport_block(descrambled_llr_int8, cfg, G, *, options=None):
         pieces.append(data[:meta['cb_info_bits']])
         stages.update({f'cb_{r}_recovered_llr':recovered,f'cb_{r}_decoded':decoded})
     withcrc=cp.concatenate(pieces)[:meta['B']]
-    crc_status[meta['C']]=_public_crc_check(
+    tb_status=_public_crc_check(
         withcrc,'CRC16' if meta['tb_crc_bits']==16 else 'CRC24A',xp=cp)
-    status=to_host(crc_status)
+    status=tb_status.reshape(1)
+    if meta['C']>1:
+        status=cp.concatenate((cb_status,status))
+    status=to_host(status)
     private_info=None if public_decode else to_host(decode_info)
     decoder_path=('channel_coding.ldpc.decode' if public_decode else
                   'channel_processors._coding._decode_batch')
@@ -361,9 +366,9 @@ def decode_transport_block(descrambled_llr_int8, cfg, G, *, options=None):
             'cb_crc_ok':bool(status[r]) if meta['C']>1 else None})
     crcok=bool(status[-1])
     tb=cp.packbits(withcrc[:meta['A']],bitorder='big')
-    fixed_input=cp.abs(descrambled_llr_int8.astype(cp.int16))==127
     fixed_violations=0
     if nfixed:
+        fixed_input=cp.abs(descrambled_llr_int8.astype(cp.int16))==127
         # 按原始观测重新编码核对固定约束：相反的重复固定 LLR 可能已在速率恢复时抵消为擦除，
         # 仅检查合并后的 LLR 会漏掉这种矛盾。
         reencoded,_,_=encode_transport_block(tb,cfg,G)

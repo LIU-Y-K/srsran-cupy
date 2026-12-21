@@ -69,6 +69,21 @@ class TestTransmit(unittest.TestCase):
                     if GPU:
                         self.assertTrue(all(v.device.id == xp.cuda.Device().id for v in s.values()))
 
+    def test_stage_masks_with_partial_reservation(self):
+        for cdm in (1, 2):
+            cfg = config()
+            cfg['cdm_groups_without_data'] = cdm
+            cfg['reserved'] = [dict(rb_begin=1, rb_end=5, rb_stride=2,
+                                    re_offsets=[0, 3], symbols=[0, 2, 3])]
+            stages = pdsch_tx(self.tb, cfg).stages
+            l, k = np.indices((14, 72))
+            allocation = (l >= 1) & (l < 13) & (k >= 24) & (k < 48)
+            dmrs = allocation & ((l == 2) | (l == 7)) & ((cdm == 2) | (k % 2 == 0))
+            reserved = ((l == 2) | (l == 3)) & ((k == 36) | (k == 39))
+            for name, expected in [('allocation', allocation), ('dmrs_reserved', dmrs),
+                                   ('reserved', reserved), ('data', allocation & ~dmrs & ~reserved)]:
+                np.testing.assert_array_equal(to_host(stages[name + '_mask']), expected)
+
     def test_explicit_identity_vs_default(self):
         cfg = config(layers=3, modulation='64QAM')
         original = pdsch_tx(self.tb, cfg)
@@ -151,6 +166,54 @@ class TestTransmit(unittest.TestCase):
 
 
 class TestModem(unittest.TestCase):
+    def test_qpsk_bridge_preserves_public_rounding(self):
+        # 先除以 24 再乘 120 时，部分值并不落在直接乘 5 得到的中点上。
+        centers = ((np.arange(-120, 120) + 0.5) / 5).astype(np.float32)
+        neighbors = np.concatenate([centers.view(np.int32) + i for i in range(-12, 13)])
+        axis = neighbors.view(np.float32) / np.float32(2 * np.sqrt(2))
+        symbols = xp.asarray(axis.astype(np.complex64))
+        noise = xp.ones(symbols.size, xp.float32)
+        expected = modem.DemodulationMapper().demodulate_soft(
+            symbols, noise, modem.ModulationScheme.QPSK)
+        _, actual = modem.public_soft_demodulate(symbols, noise, 'QPSK')
+        np.testing.assert_array_equal(to_host(actual), to_host(expected))
+
+    def test_adapter_reuse_and_new_inputs(self):
+        from unittest.mock import patch
+
+        bits = xp.asarray([0, 1, 1, 0], xp.uint8)
+        gold = xp.asarray([1, 1, 0, 0], xp.uint8)
+        first = modem.scramble_bits(bits, gold)
+        second = modem.scramble_bits(1 - bits, gold)
+        np.testing.assert_array_equal(to_host(first), [1, 0, 1, 0])
+        np.testing.assert_array_equal(to_host(second), [0, 1, 0, 1])
+        # 即使已初始化，也必须逐块调用公共接口并传播异常。
+        with patch.object(modem.Scrambler, 'scramble_bits', side_effect=RuntimeError('probe')):
+            with self.assertRaisesRegex(RuntimeError, 'probe'):
+                modem.scramble_bits(bits, gold)
+        if GPU:
+            owner = modem._mapper(modem.Scrambler)
+            self.assertIs(owner, modem._mapper(modem.Scrambler))
+            with xp.cuda.Stream(non_blocking=True) as other:
+                alternate = modem._mapper(modem.Scrambler)
+                self.assertIsNot(owner, alternate)
+                self.assertIs(alternate, modem._mapper(modem.Scrambler))
+                other.synchronize()
+            self.assertIsNot(alternate, modem._mapper(modem.Scrambler))
+
+    def test_scramble_flags_and_strided_llr(self):
+        gold = xp.asarray([0, 0, 1, 0], xp.uint8)[::2]
+        llr = xp.asarray([-120, 0, 120, 0], xp.int8)[::2]
+        np.testing.assert_array_equal(to_host(modem.descramble_llr(llr, gold)), [-120, -120])
+        for invalid in (-128, -121, 121, 127):
+            llr[1] = invalid
+            with self.assertRaisesRegex(ValueError, 'LLR'):
+                modem.descramble_llr(llr, gold)
+        with self.assertRaisesRegex(ValueError, 'gold'):
+            modem.descramble_llr(llr, gold + xp.uint8(1))
+        with self.assertRaisesRegex(ValueError, 'bits must'):
+            modem.scramble_bits(xp.asarray([0, 255], xp.uint8), gold)
+
     def test_gold_boundaries(self):
         for init in (0, 1, 2**31 - 1, 0x12345678):
             for length in (0, 1, 31, 32, 33, 1023, 1024, 1025, 4097):
@@ -170,6 +233,17 @@ class TestModem(unittest.TestCase):
                 np.testing.assert_array_equal(to_host(modem.hard_bits(llr)), labels.ravel())
 
     def test_llr_quantization_and_bf16(self):
+        # 按位核对两种尾数奇偶、半点两侧和 uint32 溢出。
+        words = np.array([0, 0x3f807fff, 0x3f808000, 0x3f808001, 0x3f818000,
+                          0xbf818000, 0xffffffff], dtype=np.uint32)
+        rounded = modem.bf16_compatible(xp.asarray(words.view(np.float32)))
+        np.testing.assert_array_equal(to_host(rounded).view(np.uint32),
+                                      [0, 0x3f800000, 0x3f800000, 0x3f810000,
+                                       0x3f820000, 0xbf820000, 0])
+        symbols = xp.ones(4, xp.complex64)
+        for bad in (np.nan, -1, -np.inf):
+            with self.assertRaises(ValueError):
+                modem.demap(symbols, bad, 'QPSK')
         values = xp.asarray([-np.inf, -24.0, -0.1, 0.0, 0.1, 24.0, np.inf], xp.float32)
         np.testing.assert_array_equal(to_host(modem.quantize_reference_llr(values, 'QPSK')),
                                       [-120, -120, -1, 0, 1, 120, 120])

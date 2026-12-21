@@ -140,6 +140,18 @@ def test_gpu_matches_official_and_cpu(request, offset: int, length: int) -> None
 
 
 @pytest.mark.gpu
+def test_gpu_strided_seed_batch() -> None:
+    cp = _gpu_modules()
+    seeds = cp.asarray([10, 20, 30, 40], dtype=cp.uint32)[::2]
+    expected = np.stack([official_reference_gold(seed, 255, 7) for seed in (10, 30)])
+    np.testing.assert_array_equal(cp.asnumpy(gold_bits_gpu(seeds, 255, offset=7)), expected)
+    data = cp.arange(255, dtype=cp.uint8) & 1
+    np.testing.assert_array_equal(
+        cp.asnumpy(gold_xor_gpu(data, seeds[::-1], offset=7)), expected[::-1] ^ cp.asnumpy(data)
+    )
+
+
+@pytest.mark.gpu
 def test_gpu_derived_outputs() -> None:
     cp = _gpu_modules()
     seed = 0x1ACE1

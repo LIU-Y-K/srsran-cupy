@@ -38,7 +38,7 @@ SRSRAN_UPSTREAM_ROOT="$UPSTREAM" python -B tools/run_tests.py --modules group3 -
 
 Python 3.11 起，`IntEnum` 的默认字符串变为整数。[公共 pytest 配置](../tests/conftest.py)为 2 号的 `ModulationScheme` 和 6 号的 `BaseGraph` 保留 Python 3.10 的自动参数名，例如 `ModulationScheme.PI_2_BPSK` 和 `BaseGraph.BG1`。显式 ID 优先，其他枚举及普通整数沿用 pytest 默认规则。收集和执行均按完整 ID 精确核对。
 
-模块 JSON 的 `tests.core` 是核心数量，`tests.added` 列出新增 ID，`tests.selected` 与 `tests.executed_ids` 分别记录选中与实际执行 ID。CSV 和 Markdown 报告列明新增数量，Orin 公开摘要只发布计数。下表列核心数。2 号核心已包含 #22 的 4 项 Gold 非法配置、3 项全长扰码和 1 项 LLR 半整数取偶，CuPy 另含 3 项缓冲区复用。取偶用例保护当前行为，[#1 D2](../rfcs/0001-common-interface.md) 仍待定稿。若后续改变规则，需随实现一起评审用例和核心清单。
+模块 JSON 的 `tests.core` 是核心数量，`tests.added` 列出新增 ID，`tests.selected` 与 `tests.executed_ids` 分别记录选中与实际执行 ID。CSV 和 Markdown 报告列明新增数量，Orin 公开摘要只发布计数。下表列核心数。2 号核心已包含 #22 的 4 项 Gold 非法配置、3 项全长扰码和 1 项 LLR 半整数远离零量化，CuPy 另含 3 项缓冲区复用。该量化用例已随 [#49](https://github.com/Triwalt/srsran-cupy/issues/49) 对齐 RFC 0001-D2 的 float32 先除后乘与半整数远离零规则。
 
 | 模块 | 核心 NumPy / CuPy | 另核对的内部覆盖 | 计时 |
 |---|---|---|---|

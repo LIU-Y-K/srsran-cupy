@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from decimal import Decimal, ROUND_HALF_UP
+import math
+
 import numpy as np
 import pytest
 
@@ -10,6 +13,7 @@ from srsran_cupy.modulation import (
     Descrambler,
     GoldSequenceGenerator,
     GoldSequenceSpec,
+    LlrSpec,
     ModulationMapper,
     ModulationScheme,
     Scrambler,
@@ -118,10 +122,214 @@ def test_gpu_scrambler_paths_overwrite_reused_buffers(length: int) -> None:
             assert np.array_equal(to_host(run()), want)
 
 
-def test_llr_quantization_rounds_half_to_even_pending_issue1_q3() -> None:
-    llrs = quantize_llr(xp.asarray(np.array([-0.1, 0.1], dtype=np.float32)), 24.0)
-    assert to_host(llrs).tolist() == [0, 0]
+def _scalar_quantize_reference(values: np.ndarray, range_limit: float, max_finite: int = 120) -> np.ndarray:
+    arr = np.asarray(values, dtype=np.float32).ravel()
+    limit_f = np.float32(range_limit)
+    max_f = np.float32(max_finite)
+    out = np.empty(arr.size, dtype=np.int8)
+    for idx, raw in enumerate(arr):
+        if np.isnan(raw):
+            out[idx] = 0
+            continue
+        clipped = np.float32(min(max(float(raw), float(-limit_f)), float(limit_f)))
+        scaled = np.float32(np.float32(clipped / limit_f) * max_f)
+        rounded = int(Decimal.from_float(float(scaled)).to_integral_value(rounding=ROUND_HALF_UP))
+        out[idx] = np.int8(max(-max_finite, min(max_finite, rounded)))
+    return out.reshape(np.asarray(values, dtype=np.float32).shape)
+
+
+def _float32_from_bits(bits: int) -> np.float32:
+    return np.frombuffer(np.uint32(bits).tobytes(), dtype=np.float32)[0]
+
+
+def _build_720_boundary_inputs(range_limit: float) -> np.ndarray:
+    f32 = np.float32
+    scale = f32(120.0 / range_limit)
+    pos = (np.arange(120, dtype=f32) + f32(0.5)) / scale
+    mids = np.r_[pos, -pos]
+    return np.stack(
+        (np.nextafter(mids, f32(-np.inf)), mids, np.nextafter(mids, f32(np.inf))),
+        axis=1,
+    ).ravel()
+
+
+def _build_d2_edge_inputs(range_limit: float) -> np.ndarray:
+    f32 = np.float32
+    limit = f32(range_limit)
+    return np.array(
+        [
+            f32(0.0),
+            f32(-0.0),
+            np.nextafter(f32(0.0), f32(1.0)),
+            np.nextafter(f32(0.0), f32(-1.0)),
+            _float32_from_bits(0x3DCCCCCC),
+            _float32_from_bits(0xBDCCCCCC),
+            _float32_from_bits(0x3DCCCCCD),
+            _float32_from_bits(0xBDCCCCCD),
+            f32(0.9),
+            f32(-0.9),
+            f32(1.3),
+            f32(-1.3),
+            limit,
+            -limit,
+            np.nextafter(limit, f32(-np.inf)),
+            np.nextafter(limit, f32(np.inf)),
+            np.nextafter(-limit, f32(-np.inf)),
+            np.nextafter(-limit, f32(np.inf)),
+            f32(30.0),
+            f32(-30.0),
+            f32(np.inf),
+            f32(-np.inf),
+            f32(np.nan),
+            f32(-np.nan),
+        ],
+        dtype=np.float32,
+    )
+
+
+def _build_qam_midpoint_symbols(scheme: ModulationScheme) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    f32 = np.float32
+    targets = _build_720_boundary_inputs(20.0)
+    nonzero_mask = np.abs(targets) > f32(0.0)
+    targets = targets[nonzero_mask]
+    if scheme == ModulationScheme.QAM16:
+        slope = f32(f32(4.0) / np.sqrt(f32(10.0)))
+        amp = f32(0.25)
+    elif scheme == ModulationScheme.QAM64:
+        slope = f32(f32(4.0) / np.sqrt(f32(42.0)))
+        amp = f32(0.125)
+    else:
+        slope = f32(f32(4.0) / np.sqrt(f32(170.0)))
+        amp = f32(0.0625)
+    re = np.where(targets >= f32(0.0), amp, -amp).astype(np.float32)
+    first_re = (slope * re).astype(np.float32)
+    nvar = np.abs(first_re / targets).astype(np.float32)
+    symbols = (re + 1j * np.zeros_like(re)).astype(np.complex64)
+    phys_bit0 = (first_re * (f32(1.0) / nvar).astype(np.float32)).astype(np.float32)
+    return symbols, nvar, phys_bit0
+
+
+def test_llr_quantization_rounds_half_away_from_zero() -> None:
+    llrs = quantize_llr(xp.asarray(np.array([-0.1, 0.1, -0.9, 0.9], dtype=np.float32)), 24.0)
+    assert to_host(llrs).tolist() == [-1, 1, -4, 4]
+    sub_half = np.array([_float32_from_bits(0x3DCCCCCC), _float32_from_bits(0xBDCCCCCC)], dtype=np.float32)
+    assert to_host(quantize_llr(xp.asarray(sub_half), 24.0)).tolist() == [0, 0]
     symbol = xp.asarray(np.array([0.03535534], dtype=np.complex64))
     soft = DemodulationMapper().demodulate_soft(symbol, xp.ones(1, dtype=xp.float32), ModulationScheme.BPSK)
-    assert to_host(soft).tolist() == [0]
-    assert to_host(hard_decision(soft).bits).tolist() == [1]
+    assert to_host(soft).tolist() == [1]
+    assert to_host(hard_decision(soft).bits).tolist() == [0]
+
+
+@pytest.mark.parametrize("range_limit", [24.0, 20.0])
+def test_quantize_llr_matches_scalar_reference_on_720_boundaries(range_limit: float) -> None:
+    x720 = _build_720_boundary_inputs(range_limit)
+    edges = _build_d2_edge_inputs(range_limit)
+    combined = np.concatenate([x720, edges])
+    expected = _scalar_quantize_reference(combined, range_limit)
+    actual = to_host(quantize_llr(xp.asarray(combined), range_limit))
+    assert actual.dtype == np.int8
+    assert np.array_equal(actual, expected)
+    if range_limit == 24.0:
+        v_prev = _float32_from_bits(0x3DCCCCCC)
+        v_mid = _float32_from_bits(0x3DCCCCCD)
+        v_next = np.nextafter(v_mid, np.float32(np.inf))
+        pos_triplet = np.array([v_prev, v_mid, v_next], dtype=np.float32)
+        neg_triplet = -pos_triplet
+        assert to_host(quantize_llr(xp.asarray(pos_triplet), 24.0)).tolist() == [0, 1, 1]
+        assert to_host(quantize_llr(xp.asarray(neg_triplet), 24.0)).tolist() == [0, -1, -1]
+        assert to_host(quantize_llr(xp.asarray(np.array([0.9, -0.9, 1.3, -1.3], dtype=np.float32)), 24.0)).tolist() == [
+            4,
+            -4,
+            6,
+            -6,
+        ]
+    matrix = combined[:24].reshape(4, 6)
+    mat_out = to_host(quantize_llr(xp.asarray(matrix), range_limit))
+    assert mat_out.shape == (4, 6)
+    assert np.array_equal(mat_out, expected[:24].reshape(4, 6))
+
+
+def test_demodulate_soft_bpsk_qpsk_720_symbol_boundaries() -> None:
+    f32 = np.float32
+    x720 = _build_720_boundary_inputs(24.0)
+    extra = np.array(
+        [
+            f32(0.0),
+            f32(-0.0),
+            f32(24.0),
+            f32(-24.0),
+            np.nextafter(f32(24.0), f32(-np.inf)),
+            np.nextafter(f32(24.0), f32(np.inf)),
+            np.nextafter(f32(-24.0), f32(-np.inf)),
+            np.nextafter(f32(-24.0), f32(np.inf)),
+            f32(30.0),
+            f32(-30.0),
+        ],
+        dtype=np.float32,
+    )
+    targets = np.concatenate([x720, extra])
+    gain = f32(f32(2.0) * f32(math.sqrt(2.0)))
+    re = (targets / gain).astype(np.float32)
+    syms = (re + 1j * np.zeros_like(re)).astype(np.complex64)
+    nvar = np.ones(re.size, dtype=np.float32)
+    phys = (gain * re).astype(np.float32)
+    expected_soft = _scalar_quantize_reference(phys, 24.0)
+    expected_hard = (expected_soft <= 0).astype(np.uint8)
+    mapper = DemodulationMapper()
+
+    bpsk_soft = to_host(mapper.demodulate_soft(xp.asarray(syms), xp.asarray(nvar), ModulationScheme.BPSK))
+    assert np.array_equal(bpsk_soft, expected_soft)
+    assert np.array_equal(bpsk_soft, to_host(quantize_llr(xp.asarray(phys), 24.0)))
+    assert np.array_equal(to_host(hard_decision(xp.asarray(bpsk_soft)).bits), expected_hard)
+
+    even_mask = (np.arange(re.size) & 1) == 0
+    pi2_syms = np.where(even_mask, re + 0j, 0.0 + 1j * re).astype(np.complex64)
+    pi2_soft = to_host(mapper.demodulate_soft(xp.asarray(pi2_syms), xp.asarray(nvar), ModulationScheme.PI_2_BPSK))
+    assert np.array_equal(pi2_soft, expected_soft)
+    assert np.array_equal(to_host(hard_decision(xp.asarray(pi2_soft)).bits), expected_hard)
+
+    qpsk_soft = to_host(mapper.demodulate_soft(xp.asarray(syms), xp.asarray(nvar), ModulationScheme.QPSK)).reshape(-1, 2)
+    assert np.array_equal(qpsk_soft[:, 0], expected_soft)
+    assert np.all(qpsk_soft[:, 1] == 0)
+    qpsk_hard = to_host(hard_decision(xp.asarray(qpsk_soft.ravel())).bits).reshape(-1, 2)
+    assert np.array_equal(qpsk_hard[:, 0], expected_hard)
+    assert np.all(qpsk_hard[:, 1] == 1)
+
+
+@pytest.mark.parametrize("scheme", [ModulationScheme.QAM16, ModulationScheme.QAM64, ModulationScheme.QAM256])
+def test_demodulate_soft_qam_midpoint_boundaries(scheme: ModulationScheme) -> None:
+    symbols, nvar, phys_bit0 = _build_qam_midpoint_symbols(scheme)
+    expected_bit0 = _scalar_quantize_reference(phys_bit0, LlrSpec().range_limit_for(scheme))
+    mapper = DemodulationMapper()
+    soft = to_host(mapper.demodulate_soft(xp.asarray(symbols), xp.asarray(nvar), scheme)).reshape(
+        symbols.size, scheme.bits_per_symbol
+    )
+    assert np.array_equal(soft[:, 0], expected_bit0)
+    assert np.array_equal(soft[:, 0], to_host(quantize_llr(xp.asarray(phys_bit0), 20.0)))
+    assert np.all(soft[:, 1::2] == 0)
+
+
+@pytest.mark.gpu
+def test_gpu_quantize_and_demod_match_host_on_d2_boundaries() -> None:
+    mapper = DemodulationMapper()
+    for range_limit in (24.0, 20.0):
+        combined = np.concatenate([_build_720_boundary_inputs(range_limit), _build_d2_edge_inputs(range_limit)])
+        gpu_q = to_host(quantize_llr(xp.asarray(combined), range_limit))
+        ref_q = _scalar_quantize_reference(combined, range_limit)
+        assert np.array_equal(gpu_q, ref_q)
+
+    f32 = np.float32
+    gain = f32(f32(2.0) * f32(math.sqrt(2.0)))
+    re = (_build_720_boundary_inputs(24.0) / gain).astype(np.float32)
+    nvar = np.ones(re.size, dtype=np.float32)
+    for scheme in (ModulationScheme.BPSK, ModulationScheme.PI_2_BPSK, ModulationScheme.QPSK):
+        syms = (re + 1j * np.zeros_like(re)).astype(np.complex64)
+        gpu = to_host(mapper.demodulate_soft(xp.asarray(syms), xp.asarray(nvar), scheme))
+        host = mapper._demodulate_soft_host(syms, nvar, scheme)
+        assert np.array_equal(gpu, host)
+
+    for scheme in (ModulationScheme.QAM16, ModulationScheme.QAM64, ModulationScheme.QAM256):
+        syms, qam_nvar, _ = _build_qam_midpoint_symbols(scheme)
+        gpu = to_host(mapper.demodulate_soft(xp.asarray(syms), xp.asarray(qam_nvar), scheme))
+        host = mapper._demodulate_soft_host(syms, qam_nvar, scheme)
+        assert np.array_equal(gpu, host)

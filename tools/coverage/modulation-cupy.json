@@ -795,7 +795,7 @@
   "tests/modulation/test_public.py::test_gpu_scrambler_paths_overwrite_reused_buffers[10003]",
   "tests/modulation/test_public.py::test_gpu_scrambler_paths_overwrite_reused_buffers[8192]",
   "tests/modulation/test_public.py::test_gpu_scrambler_paths_overwrite_reused_buffers[8193]",
-  "tests/modulation/test_public.py::test_llr_quantization_rounds_half_to_even_pending_issue1_q3",
+  "tests/modulation/test_public.py::test_llr_quantization_rounds_half_away_from_zero",
   "tests/modulation/test_public.py::test_public_outputs_stay_on_active_backend",
   "tests/modulation/test_public.py::test_scrambler_matches_public_gold_bits[1-0-0]",
   "tests/modulation/test_public.py::test_scrambler_matches_public_gold_bits[1-0-1]",

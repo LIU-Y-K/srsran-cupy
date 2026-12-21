@@ -1,10 +1,10 @@
-# Group 2：信道调制解调、扰码与比特工具 (`modulation`)
+# Group 2 信道调制解调与比特工具
 
-对应 [Issue #4](https://github.com/Triwalt/srsran-cupy/issues/4)，参照 srsRAN Project `release_25_10` 的 `lib/phy/upper/channel_modulation/` 与 TS 38.211 第 5.1、5.2.1 节。
+对应 [Issue #4](https://github.com/Triwalt/srsran-cupy/issues/4)，参照 srsRAN Project `release_25_10` 的 `lib/phy/upper/channel_modulation/` 与 TS 38.211 第 5.1、5.2.1 节实现。
 
-## 1. 交付范围与公共接口
+## 交付范围与公共接口
 
-入口统一为 `from srsran_cupy.modulation import ...`，两端导入路径、签名和返回结构相同，调用方不需要传入 `xp` 或选择 CPU、GPU 变体。
+模块入口统一为 `from srsran_cupy.modulation import ...`，NumPy 与 CuPy 两端导入路径、函数签名和返回结构保持一致，调用方不需要传入 `xp` 或手动切换后端变体。
 
 | 入口 | 输入 | 输出 |
 |---|---|---|
@@ -17,36 +17,46 @@
 | `bit_pack`、`bit_unpack`、`bits_to_uint`、`uint_to_bits`、`copy_offset`、`BitBuffer` | 逐位或打包字节 | 打包时 MSB 在前 |
 | `quantize_llr`、`hard_decision`、`llr_sum` 等 | `int8` LLR | srsRAN `log_likelihood_ratio` 语义 |
 
-调制方式为 `ModulationScheme` 的 `PI_2_BPSK`、`BPSK`、`QPSK`、`QAM16`、`QAM64`、`QAM256`，`ModulationScheme.from_name` 同时接受 `16QAM` 和 `QAM16` 两种写法，便于与 6、9 号的命名衔接。
+调制方式通过 `ModulationScheme` 枚举提供 `PI_2_BPSK`、`BPSK`、`QPSK`、`QAM16`、`QAM64` 与 `QAM256`，`ModulationScheme.from_name` 同时接受 `16QAM` 与 `QAM16` 两种写法，便于与 6 号和 9 号模块衔接。
 
-软比特遵循 RFC 0001：`int8`，正值偏向比特 0，有限值范围为 `[-120, 120]`。BPSK、pi/2-BPSK 与 QPSK 以 24 映射到 120，16QAM 及以上以 20 映射到 120，就近取整后饱和。恰好落在半整数上的值目前**向偶数舍入**（`rint` 与 `rintf`），srsRAN 标量 `quantize` 和 9 号参考实现则向远离 0 的方向舍入，见第 4 节。噪声方差为 0、负数、无穷或 NaN 时，该符号的软比特全部输出 0。解扰时 `-128` 先按 `-127` 处理，避免取反溢出。
+## LLR 量化与舍入规则
 
-## 2. 后端实现
+公共 `quantize_llr` 与 `DemodulationMapper.demodulate_soft`（全部 6 种调制方式共用同一套量化逻辑）均遵循 RFC 0001-D2（[Issue #49](https://github.com/Triwalt/srsran-cupy/issues/49)）并与 `release_25_10` C++ 标量 `log_likelihood_ratio::quantize` 逐项一致。
 
-- CuPy 端保留原交付的 CUDA 核：软解调每种调制一个核，Gold 序列按 2 的幂跳表并行生成，扰码与软解扰在同一个核中完成。核在首次调用时编译，CuPy 只在 `backend.GPU` 为真时导入。
-- Gold 核按每线程 32 位、31 位移位寄存器写死，`GoldSequenceGenerator` 在两端构造时都拒绝 `bits_per_thread != 32`、`register_bits != 31` 以及超出 `[1, 63]` 的 `max_jump_pow2`。
-- NumPy 端的软解调按 CUDA 核的 float32 运算顺序逐步实现，分段线性的乘加按一次舍入处理，与 GPU 端结果逐位一致。Gold 序列直接调用 4 号公共的 `sequences.gold_bits`，扰码结果因此与公共序列逐位相同。
-- 调制、比特工具、LLR 工具和 EVM 两端共用同一份 `xp` 代码。
-- 结果留在当前后端，模块不清空公共内存池。
+1. 公共 LLR 类型为 `int8`，正值偏向比特 0，负值偏向比特 1，有限值范围为 `[-120, 120]`，固定标记 `±127` 单独处理。
+2. BPSK、pi/2-BPSK 与 QPSK 使用 `range_limit = 24.0`，16QAM、64QAM 与 256QAM 使用 `range_limit = 20.0`。
+3. 量化运算顺序在 `float32` 下先裁剪到 `[-range_limit, range_limit]`，再先执行 `clipped / range_limit`，随后乘以 `120.0f`（而非预先合并系数再相乘），最后就近取整，恰为半整数时向远离零方向舍入。
+4. GPU 端 `quantize_llr_device` 使用 `__fmul_rn(__fdiv_rn(clipped, range_limit), llr_max_f)` 与 `roundf`；NumPy 及通用 `xp` 端通过拆分绝对值的整数与小数部分判断 `(abs(scaled) - floor(abs(scaled))) >= 0.5f`，避免 `0x3effffff` 加 `0.5f` 在 `float32` 下发生二次舍入误判。
+5. `NaN` 量化为 `0`，噪声方差为 0、负数、无穷或 `NaN` 时该符号软比特全部输出 `0`。硬判决中零 LLR 判为 `1`。`llr_sum` 按两两相加立即饱和到 `[-120, 120]`，且满足 `+127` 与 `-120` 得 `+127`、`+127` 与 `-127` 得 `0`。解扰时 `-128` 先按 `-127` 处理以避免取反溢出。
 
-## 3. 测试与向量
+## 后端实现与内存边界
+
+1. CuPy 端保留软解调 6 个独立 CUDA 核与 Gold 序列 2 的幂跳表并行核，核函数在首次调用时延迟编译，仅在 `backend.GPU` 为真时导入 `cupy`。
+2. Gold 核固定为每线程 32 位与 31 位移位寄存器，`GoldSequenceGenerator` 在两端构造时均拒绝 `bits_per_thread != 32`、`register_bits != 31` 以及超出 `[1, 63]` 的 `max_jump_pow2`。
+3. NumPy 端软解调严格按 CUDA 核的 `float32` 运算顺序实现，分段线性乘加保持一次舍入，与 GPU 端逐位一致。NumPy 端 Gold 序列直接调用 4 号公共 `sequences.gold_bits`，与 4 号公共序列在 `c_init` 31 位掩码、`nc_skip = 1600`、任意非负 `offset` 与 MSB 打包位序上逐位对齐。
+4. 遵循 RFC 0001 Q4 内存与生命周期契约，本模块不维护模块级全局 GPU 数组缓存，不保留跨调用可变输出工作区，也不调用 `free_all_blocks()` 清空全局内存池。
+5. 实例级只读常量表体积极小，`ModulationMapper` 持有 6 种调制的 `cf_table` 与 `ci8_table`（合计 3460 B），`DemodulationMapper` 在 GPU 与主机端各持有 QAM64（160 B）与 QAM256（448 B）分段表（单端 608 B），`GoldSequenceGenerator` 在 GPU 端持有跳表（默认 5952 B，最大配置 15624 B），均随实例回收归还内存池，不跨设备直接复用同一实例。
+6. `modulate`、`modulate_ci8`、`demodulate_soft`、`demodulate_hard`、`GoldSequenceGenerator`、`Scrambler`、`Descrambler`、`quantize_llr`、`llr_sum` 与 `BitBuffer.to_packed_aligned()` 每次调用均返回新分配数组或副本，`get_constellation` 也返回副本，输出生命周期独立。共享底层数组或原地改写边界仅限于 `BitBuffer.slice`（共享 `self.data`）、`BitBuffer.from_bytes`（直接包装 1D `uint8` 数组）以及原地写入的 `copy_offset` 与 `BitBuffer.insert`。
+
+## 扰码与占位符契约边界
+
+遵循 RFC 0001-D3（[Issue #50](https://github.com/Triwalt/srsran-cupy/issues/50)），普通扰码与调制入口仅按协议语义接收 `0` 和 `1` 比特，不解释短块 UCI 占位值 `x = 255`、`y = 254` 或 LDPC 填充位 `254`。上述特殊占位符的发端替换与收端软信息修正由 9 号处理器与信道编码链路在进入本模块前或离开本模块后完成。当前 `Scrambler.scramble_bits`、`GoldSequenceGenerator.apply_xor_unpacked` 与 `ModulationMapper` 在热路径采用 `& 1` 掩码而未引入额外的设备同步校验，调用方需保证输入为合法 `0`/`1` 比特。
+
+## 测试与官方向量
 
 `tests/vectors/modulation/` 保存 `release_25_10` 外层归档中的 `modulation_mapper_test_data.tar.gz` 与 `demodulation_mapper_test_data.tar.gz` 原件，以及同版本的参数头和 C++ 测试源，来源与 SHA-256 见 [旁表](../../tests/vectors/modulation.json)。测试在会话临时目录中解出 68 个数据文件。
 
-- 10 组调制向量与 12 组软、硬解调向量要求逐位一致，软比特差异数必须为 0。
-- 原交付的异常边界测试：无穷、NaN 符号和非法噪声方差，在 6 种调制下逐一执行。
-- 独立参考：TS 38.211 Gold 递推、pi/2-BPSK 公式、MSB 打包参考、LLR 加法规则逐项对照。
-- 无噪声闭环与 AWGN 闭环，QPSK 误码率与理论 erfc 曲线对照。
-- `test_public.py`：扰码与 `sequences.gold_bits` 一致、输出留在当前后端、LLR 有限范围，以及仅在 GPU 上运行的 CUDA 核与 NumPy 实现逐位比对。
+1. 10 组调制向量与 12 组软、硬解调向量要求逐位一致，软比特与硬比特差异数均为 0。
+2. 异常边界覆盖无穷、`NaN`、零符号以及非法噪声方差，在全部 6 种调制下逐一执行。
+3. 独立参考覆盖 TS 38.211 Gold 递推、pi/2-BPSK 解析公式、MSB 打包参考、LLR 加法饱和规则，以及基于精确十进制半整数远离零舍入的 720 项 `float32` 直接量化与符号级解调边界回归（含 `0x3effffff` 二次舍入边界与 `range_limit` 24/20 双档）。
+4. `test_public.py` 验证扰码与 `sequences.gold_bits` 一致、输出留在当前后端、LLR 有限范围、长序列缓冲复用覆写，以及 GPU 核与 NumPy 参考逐位一致。
 
 ```bash
 SRSRAN_CUPY_BACKEND=numpy python -B -m pytest -q -ra -m "not gpu" tests/modulation
 SRSRAN_CUPY_BACKEND=cupy python -B -m pytest -q -ra -m "not cpu" tests/modulation
+python -B tools/run_tests.py --modules group2 --backend both --no-bench
 ```
 
-## 4. 后续事项
+## 注册状态与后续事项
 
-- LLR 量化尺度与 6 号速率恢复输入的衔接，按 Issue #1 Q3 与 6 号共同确认后再定稿。
-- 半整数舍入规则待 Issue #1 Q3 一并确定。两个联调输入记录在 `test_llr_quantization_rounds_half_to_even_pending_issue1_q3`：`float32[-0.1, 0.1]` 在范围 24 下，本模块得到 `[0, 0]`，同版 C++ 得到 `[-1, 1]`；BPSK 符号 `0.03535534`、噪声方差 1，本模块得到 LLR 0、硬判决 1，同版 C++ 得到 LLR +1、硬判决 0。规则改定后同步修改实现与该用例。
-- 短块占位值 254、255 与 LDPC 填充位 254 目前不经过本模块的扰码入口，联调时由 9 号按链路顺序处理，需要时再补充约定。
-- 目前以 `pytest_only` 接入，统一框架的注册项、Orin 实机回归和性能数据待合入后补充。
+本模块已按 RFC 0002 版本 2 正式注册于 `tools/modules.json`（`group2`），配套维护 `tools/adapters/modulation.py` 与 `tools/coverage/modulation-{numpy,cupy}.json`，并接入 `tests/integration/test_modulation_link.py` 与 `tests/integration/test_siso_public.py` 跨组联调。后续待办为在 Jetson Orin NX 8GB 实机上补齐正式性能基准与耗时对比记录。

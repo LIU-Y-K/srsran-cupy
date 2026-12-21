@@ -278,7 +278,7 @@ def test_llr_spec_and_quantize_llr() -> None:
     quantized = quantize_llr(values, range_limit=24.0)
     assert quantized.dtype == cp.int8
     q_cpu = to_host(quantized)
-    assert q_cpu.tolist() == [-120, -120, -60, 0, 0, 0, 60, 120, 120, 0, 120, -120]
+    assert q_cpu.tolist() == [-120, -120, -60, -1, 0, 1, 60, 120, 120, 0, 120, -120]
 
     values_qam = cp.asarray([-25.0, -20.0, -10.0, 0.0, 10.0, 20.0, 25.0], dtype=cp.float32)
     q_qam = to_host(quantize_llr(values_qam, range_limit=20.0))

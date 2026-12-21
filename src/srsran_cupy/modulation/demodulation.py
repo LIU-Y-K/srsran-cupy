@@ -45,8 +45,8 @@ class DemodulationKernelSpec:
         "    return (signed char)0;\n"
         "  }\n"
         "  float clipped = fminf(fmaxf(l_value, -range_limit), range_limit);\n"
-        "  float scaled = clipped * (llr_max_f / range_limit);\n"
-        "  int rounded = (int)rintf(scaled);\n"
+        "  float scaled = __fmul_rn(__fdiv_rn(clipped, range_limit), llr_max_f);\n"
+        "  int rounded = (int)roundf(scaled);\n"
         "  int max_i = (int)llr_max_f;\n"
         "  if (rounded > max_i) {\n"
         "    rounded = max_i;\n"
@@ -316,13 +316,16 @@ def _param_tuple(params) -> tuple:
 
 
 def _quantize_host(values: np.ndarray, range_limit: np.float32, llr_max_f: np.float32) -> np.ndarray:
-    factor = np.float32(llr_max_f / range_limit)
     max_i = int(llr_max_f)
     with np.errstate(invalid="ignore", over="ignore"):
-        clipped = np.minimum(np.maximum(values, -range_limit), range_limit)
-        rounded = np.rint((clipped * factor).astype(np.float32))
-        rounded = np.where(np.isnan(values), np.float32(0.0), rounded)
-        bounded = np.clip(rounded, -max_i, max_i)
+        clipped = np.minimum(np.maximum(values, -range_limit), range_limit).astype(np.float32)
+        scaled = ((clipped / range_limit).astype(np.float32) * llr_max_f).astype(np.float32)
+        abs_scaled = np.abs(scaled)
+        floor_abs = np.floor(abs_scaled)
+        rounded_abs = floor_abs + ((abs_scaled - floor_abs) >= np.float32(0.5)).astype(np.float32)
+        rounded = np.where(scaled < np.float32(0.0), -rounded_abs, rounded_abs)
+        rounded = np.where(np.isnan(values) | np.isnan(rounded), np.float32(0.0), rounded)
+        bounded = np.clip(rounded, np.float32(-max_i), np.float32(max_i))
     return bounded.astype(np.int8)
 
 

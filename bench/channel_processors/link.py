@@ -117,36 +117,39 @@ def trial(link, plan, i, source):
         )
     rx = link.receive(link.channel(samples, xp.asarray(z)))
     row.update(outcome(i, tb, rx))
-    if row["state"] == "missing":
-        return row
-    b = rx.stages
-    llr = to_host(b["data_llr"]).reshape(-1, 2)
-    check(
-        llr.size == (510 if link.down else 3744) and np.all(llr[dc] == 0), "LLR layout"
-    )
-    if not link.down:
-        var = to_host(b["front_rx_equalized_noise_variance"]).ravel()
+    # 缺失 TB 时，按实际返回的前端字段分别统计，避免只保留成功译码的样本。
+    complete = row["state"] == "complete"
+    b = rx.stages if complete else getattr(rx, "stages", {}) or {}
+    if complete or "data_llr" in b:
+        llr = to_host(b["data_llr"]).reshape(-1, 2)
+        check(
+            llr.size == (510 if link.down else 3744) and np.all(llr[dc] == 0),
+            "LLR layout",
+        )
+        bits = to_host(a["rate_matched_bits"]).reshape(-1, 2)
+        row.update(
+            pre=int(np.count_nonzero(((llr <= 0) != bits)[~dc])),
+            observed=int(2 * (~dc).sum()),
+        )
+    variance = "front_rx_equalized_noise_variance"
+    if not link.down and (complete or variance in b):
+        var = to_host(b[variance]).ravel()
         check(
             np.array_equal(np.isposinf(var), dc)
             and np.all(np.isfinite(var[~dc]) & (var[~dc] > 0)),
             "DC variance",
         )
-    eq = to_host(
-        b["equalized_symbols" if link.down else "front_rx_equalized_symbols"]
-    ).ravel()
-    q = to_host(a["qam"]).ravel()
-    h = to_host(
-        b["channel_estimate" if link.down else "front_rx_port0_channel_before_dc"]
-    ).reshape(14, -1)
-    pilot = to_host(a["dmrs_mask"]).reshape(-1, 14, h.shape[1]).any(0)
-    bits = to_host(a["rate_matched_bits"]).reshape(-1, 2)
-    row.update(
-        pre=int(np.count_nonzero(((llr <= 0) != bits)[~dc])),
-        observed=int(2 * (~dc).sum()),
-        evm=[energy(eq[~dc] - q[~dc]), energy(q[~dc])],
-        pilot=[energy(h[pilot] - 1), int(pilot.sum())],
-        data=[energy(h[symbol_idx, k][~dc] - 1), int((~dc).sum())],
-    )
+    eq_key = "equalized_symbols" if link.down else "front_rx_equalized_symbols"
+    if complete or eq_key in b:
+        eq = to_host(b[eq_key]).ravel()
+        q = to_host(a["qam"]).ravel()
+        row["evm"] = [energy(eq[~dc] - q[~dc]), energy(q[~dc])]
+    h_key = "channel_estimate" if link.down else "front_rx_port0_channel_before_dc"
+    if complete or h_key in b:
+        h = to_host(b[h_key]).reshape(14, -1)
+        pilot = to_host(a["dmrs_mask"]).reshape(-1, 14, h.shape[1]).any(0)
+        row["pilot"] = [energy(h[pilot] - 1), int(pilot.sum())]
+        row["data"] = [energy(h[symbol_idx, k][~dc] - 1), int((~dc).sum())]
     return row
 
 
@@ -176,7 +179,13 @@ def replay(link, plan):
         sync()
         end = clock()
         row = outcome(i, tb, r)
-        check(row.get("crc_ok") and row["error_bits"] == 0, "noiseless replay failed")
+        if mode == "load" and i >= 0:
+            # 完整错块也占用服务时间。缺失 TB 不属于 delivery 接受的负载状态。
+            check(row["state"] == "complete", "missing TB in load replay")
+        else:
+            check(
+                row.get("crc_ok") and row["error_bits"] == 0, "noiseless replay failed"
+            )
         if mode == "link_host":
             check(sha(host) == row["output"], "host transfer")
         return dict(row, ns=end - begin, payload=sha(tb)), begin, end
@@ -272,14 +281,20 @@ def summarize(folder, reference=None):
                 if a != b or left.get("output") != right.get("output"):
                     differences.append(left["id"])
             result.update(pairs=counts, different_ids=differences)
-        complete = [r for r in rows if r["state"] == "complete"]
-        if complete:
-            for k in ("evm", "pilot", "data"):
-                a, b = map(sum, zip(*(r[k] for r in complete)))
+        coverage = {}
+        for k in ("evm", "pilot", "data", "pre"):
+            available = [r for r in rows if r["state"] == "complete" or k in r]
+            coverage[k] = len(available)
+            if not available:
+                continue
+            if k == "pre":
+                result["pre_ber"] = sum(r["pre"] for r in available) / sum(
+                    r["observed"] for r in available
+                )
+            else:
+                a, b = map(sum, zip(*(r[k] for r in available)))
                 result[k] = 100 * math.sqrt(a / b) if k == "evm" else a / b
-            result["pre_ber"] = sum(r["pre"] for r in complete) / sum(
-                r["observed"] for r in complete
-            )
+        result["frontend_frames"] = coverage
         return result
     if plan["mode"] == "load":
         stop = (plan["count"] - 1) * plan["period_ns"]
@@ -329,6 +344,8 @@ def main():
     link = Link(args.direction)
     plan = dict(
         mode=args.mode,
+        service="rx_only" if args.mode == "load" else args.mode,
+        busy_wait=args.mode == "load",
         count=args.count,
         seed=args.seed,
         backend=backend,

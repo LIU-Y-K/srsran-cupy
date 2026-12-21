@@ -45,6 +45,32 @@ class TestTransmit(unittest.TestCase):
     def setUp(self):
         self.tb = xp.asarray([19, 56, 93, 130, 167, 204, 241, 22, 59, 96], dtype=xp.uint8)
 
+    def test_resource_templates_follow_changes_and_do_not_alias(self):
+        cfg = config()
+        pattern = dict(rb_begin=1, rb_end=4, rb_stride=1, re_offsets=[3], symbols=[3])
+        cfg['reserved'] = [pattern]
+        keys = ('allocation_mask', 'dmrs_reserved_mask', 'reserved_mask', 'data_mask',
+                'data_l', 'data_k')
+        first = pdsch_tx(self.tb, cfg).stages
+        saved = {k: to_host(first[k]).copy() for k in keys}
+        for k in keys:
+            first[k].fill(0)
+        second = pdsch_tx(self.tb, cfg).stages
+        for k in keys:
+            np.testing.assert_array_equal(to_host(second[k]), saved[k])
+        # 同一字典原地修改，预留范围与实际分配只部分相交。
+        pattern['re_offsets'][0] = 6
+        cfg['dmrs_symbols'][1] = 8
+        changed = pdsch_tx(self.tb, cfg).stages
+        expected = np.zeros((14, 72), bool)
+        expected[3, [30, 42]] = True
+        np.testing.assert_array_equal(to_host(changed['reserved_mask']), expected)
+        self.assertTrue(bool(changed['data_mask'][7, 24]))
+        self.assertFalse(bool(changed['data_mask'][8, 24]))
+        self.assertFalse(bool(changed['data_mask'][3, 30]))
+        for k in keys:
+            np.testing.assert_array_equal(to_host(second[k]), saved[k])
+
     def test_modulations_layers_and_mapping(self):
         for modulation in ('QPSK', '16QAM', '64QAM', '256QAM'):
             for layers in (1, 2, 3, 4):

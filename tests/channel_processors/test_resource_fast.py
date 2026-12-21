@@ -65,6 +65,23 @@ class TestResourcePlan(unittest.TestCase):
         with self.assertRaises(TypeError):
             plan_resources(config(reserved=None))
 
+    def test_irregular_plan_ownership_and_validation(self):
+        pattern = dict(rb_begin=274, rb_end=275, rb_stride=1, symbols=[13], re_offsets=[0])
+        cfg = config(direction='pdsch', reserved=[pattern])
+        plan = plan_resources(cfg)
+        for name in ('data_l', 'data_k', 'dmrs_l', 'dmrs_k'):
+            getattr(plan, name).fill(-1)
+        fresh = plan_resources(cfg)
+        for name in ('data_l', 'data_k', 'dmrs_l', 'dmrs_k'):
+            self.assertTrue(np.all(to_host(getattr(fresh, name)) >= 0))
+        cfg.update(nof_layers=4, modulation='64QAM')
+        wider = plan_resources(cfg)
+        self.assertEqual(wider.total_bits, 11 * 4 * 6)
+        self.assertEqual(wider.dmrs_k.shape, (4, 6))
+        pattern['re_offsets'][0] = False  # False == 0，仍须先校验类型。
+        with self.assertRaisesRegex(ValueError, 'RE offset'):
+            plan_resources(cfg)
+
 
 if __name__ == "__main__":
     unittest.main()

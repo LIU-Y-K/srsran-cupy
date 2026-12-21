@@ -110,6 +110,32 @@ class PdschOfflineResult:
     diagnostics: dict
 
 
+if GPU:
+    # 高位表示至少一个非零导频，低位表示出现非有限值。一次回读即可判定。
+    _ls_flags = cp.ReductionKernel(
+        'complex64 x', 'int32 flags',
+        '(!isfinite(x.real()) || !isfinite(x.imag())) ? 1 : (abs(x) > 0 ? 2 : 0)',
+        'a | b', 'flags = a', '0', 'group9_dl_ls_flags')
+    _valid_power = cp.ReductionKernel(
+        'complex64 h, float32 tiny', 'int32 ok',
+        'isfinite(powf(abs(h), 2.0f)) && powf(abs(h), 2.0f) > tiny',
+        'a & b', 'ok = a', '1', 'group9_dl_valid_power')
+
+
+def _usable_ls(ls):
+    if GPU:
+        return int(_ls_flags(ls)) == 2
+    return bool(cp.all(cp.isfinite(ls))) and bool(cp.any(cp.abs(ls) > 0))
+
+
+def _usable_channel(channel):
+    tiny = cp.finfo(cp.float32).tiny
+    if GPU:
+        return bool(_valid_power(channel, tiny))
+    power = cp.abs(channel) ** 2
+    return bool(cp.all(cp.isfinite(power) & (power > tiny)))
+
+
 def pdsch_rx_offline(grid, cfg):
     """单层 QPSK 无噪声离线对端：从 DMRS 估计信道，再恢复实际接收的 TB。
 
@@ -117,7 +143,7 @@ def pdsch_rx_offline(grid, cfg):
     和 CRB0/PRB0 导频原点；当前范围不包含多层分离及有噪信道验收。
     """
     from .resources import plan_resources
-    from .modem import gold_bits, public_soft_demodulate, descramble_llr
+    from .modem import _all_finite, gold_bits, public_soft_demodulate, descramble_llr
     from ._pilots import generate_dmrs
     from ._public_estimation import estimate as public_estimate, equalize as public_equalize
 
@@ -134,7 +160,7 @@ def pdsch_rx_offline(grid, cfg):
         raise ValueError('invalid offline PDSCH grid layout')
     if GPU and grid.device.id != cp.cuda.Device().id:
         raise ValueError('grid belongs to another CUDA device')
-    if not bool(cp.all(cp.isfinite(grid))):
+    if not _all_finite(grid):
         raise ValueError('grid contains nonfinite samples')
     if any(cfg.get(k, 0.0) != 0.0 for k in ('data_to_sss_db', 'dmrs_to_sss_db')) or cfg.get('ptrs') is not None:
         raise NotImplementedError('offline peer requires zero-dB power ratios and no PTRS')
@@ -143,14 +169,13 @@ def pdsch_rx_offline(grid, cfg):
     pilots = generate_dmrs(cfg).value
     received = grid[0, pl, pk]
     ls = received / pilots
-    if not bool(cp.all(cp.isfinite(ls))) or not bool(cp.any(cp.abs(ls) > 0)):
+    if not _usable_ls(ls):
         raise ValueError('PDSCH has no usable received DMRS')
     ls = ls.reshape(len(cfg['dmrs_symbols']), -1)
     public = public_estimate(grid, cfg, pilots, 1e-6, enable_cbf16=False)
     channel_grid = public.channel_estimates[0, 0]
     channel = channel_grid[plan.data_l, plan.data_k]
-    power = cp.abs(channel) ** 2
-    if not bool(cp.all(cp.isfinite(power) & (power > cp.finfo(cp.float32).tiny))):
+    if not _usable_channel(channel):
         raise ValueError('PDSCH has an unusable data channel estimate')
     data = grid[0, plan.data_l, plan.data_k]
     equalized, equalized_variance = public_equalize(

@@ -23,6 +23,29 @@ def fixture(direction, index):
 
 
 class TestUlPrimitives(unittest.TestCase):
+    def test_dl_validation_reductions(self):
+        from srsran_cupy.channel_processors.ul import _usable_ls, _usable_channel
+        from srsran_cupy.channel_processors.modem import _all_finite, _binary_bits
+
+        limit = np.sqrt(np.finfo(np.float32).tiny)
+        cases = [(0, True, False, False), (limit, True, True, False),
+                 (2 * limit, True, True, True), (1e25, True, True, False),
+                 (complex(1, np.nan), False, False, False), (np.inf, False, False, False)]
+        with np.errstate(over='ignore'):
+            for value, finite, active, usable in cases:
+                x = xp.full(513, value, dtype=xp.complex64)
+                self.assertEqual(_all_finite(x), finite)
+                self.assertEqual(_usable_ls(x), active)
+                self.assertEqual(_usable_channel(x), usable)
+                x[0] = 1
+                self.assertEqual(_usable_ls(x), finite)
+                self.assertEqual(_usable_channel(x), usable)
+        bits = xp.ones(1026, dtype=xp.uint8)
+        bits[-1] = 255
+        self.assertFalse(_binary_bits(bits[1::2]))
+        self.assertTrue(_binary_bits(bits[::2]))
+        self.assertTrue(_binary_bits(bits[:0]))
+
     def test_edge_phase_boundaries(self):
         from srsran_cupy.channel_processors._ul_front_fast import _unwrap_edges
 

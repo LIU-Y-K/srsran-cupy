@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 from ..common.backend import xp as cp, GPU, to_host
 
-from .modem import bf16_compatible, gold_bits, public_soft_demodulate, descramble_llr
+from .modem import _all_finite, bf16_compatible, gold_bits, public_soft_demodulate, descramble_llr
 from ._public_estimation import equalize as public_equalize
 from ._pilots import generate_dmrs
 from .. import precoding
@@ -19,10 +19,6 @@ from ._ul_front_fast import estimate_ports, soft_demodulate_fast
 _QM = {'QPSK': 2, '16QAM': 4, '64QAM': 6, '256QAM': 8}
 
 if GPU:
-    # 在归约时直接检查复数，避免先写一整张布尔网格。能量仍按 BF16 舍入后判断。
-    _finite_grid = cp.ReductionKernel(
-        'complex64 x', 'int32 ok', 'isfinite(x.real()) && isfinite(x.imag())',
-        'a & b', 'ok = a', '1', 'group9_finite_grid')
     _pilot_energy = cp.ReductionKernel(
         'complex64 x', 'int32 present', 'abs(x) > 0.0f',
         'a | b', 'present = a', '0', 'group9_pilot_energy')
@@ -104,7 +100,7 @@ def _validate(grid, cfg):
     if not cfg['dmrs_symbols'] or sorted(set(cfg['dmrs_symbols'])) != cfg['dmrs_symbols'] or any(
             not cfg['start_symbol'] <= s < cfg['start_symbol'] + cfg['nof_symbols'] for s in cfg['dmrs_symbols']):
         raise ValueError('invalid DMRS symbols')
-    if not bool(_finite_grid(grid) if GPU else cp.all(cp.isfinite(grid))):
+    if not _all_finite(grid):
         raise ValueError('grid contains nonfinite samples')
 
 

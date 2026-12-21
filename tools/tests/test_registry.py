@@ -304,8 +304,8 @@ def test_modulation_registration():
     for group in ("group2", "group4", "group5", "group8"):
         assert "test_modulation_link" in MODULES[group].integration
     cpu, gpu = (set(required_ids(ROOT, spec, b)) for b in BACKENDS)
-    assert len(cpu) == 1682
-    assert len(gpu) == 1691
+    assert len(cpu) == 1683
+    assert len(gpu) == 1692
     prefix = "tests/modulation/test_public.py::test_"
     schemes = ("PI_2_BPSK", "BPSK", "QPSK", "QAM16", "QAM64", "QAM256")
     lengths = (8192, 8193, 10003)
@@ -313,6 +313,7 @@ def test_modulation_registration():
     shared = {f"{prefix}gold_generator_rejects_specs_the_kernels_cannot_honour[{case}]" for case in invalid}
     shared.update(f"{prefix}scrambler_paths_cover_full_length[{n}]" for n in lengths)
     shared.add(f"{prefix}llr_quantization_rounds_half_away_from_zero")
+    shared.add(f"{prefix}llr_quantization_rounds_half_to_even_pending_issue1_q3")
     gpu_only = {f"{prefix}gpu_kernels_match_host_reference[ModulationScheme.{name}]" for name in schemes}
     gpu_only.update(f"{prefix}gpu_scrambler_paths_overwrite_reused_buffers[{n}]" for n in lengths)
     assert shared <= cpu < gpu

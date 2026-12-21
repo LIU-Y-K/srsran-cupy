@@ -39,7 +39,8 @@ def test_registered_suites_and_defaults(monkeypatch):
     assert options.modules == list(MODULES)
     assert options.backend == "both"
     assert set(SOURCES) == {k for k, spec in MODULES.items() if spec.cpp}
-    baseline = {"group2": 30, "group3": 4, "group4": 9, "group6": 6, "group7": 16}
+    baseline = {"group2": 30, "group3": 4, "group4": 9, "group5": 3,
+                "group6": 6, "group7": 16, "group8": 5, "group9": 4}
     assert all(MODULES[k].operations == n for k, n in baseline.items())
     expected = {f"{spec.folder}-{backend}.json" for spec in MODULES.values()
                 for backend in ("numpy", "cupy")}

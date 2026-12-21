@@ -37,14 +37,37 @@ def synchronized(xp):
         xp.cuda.get_current_stream().synchronize()
 
 
+def input_digest(xp, data):
+    """Keep the single-array digest compatible with the native fixture protocol."""
+    def host(item):
+        return xp.asnumpy(item) if xp.__name__ == "cupy" else item
+
+    if not isinstance(data, tuple):
+        primary = host(data)
+        return primary, hashlib.sha256(primary.tobytes()).hexdigest()
+
+    if not data:
+        raise ValueError("Missing benchmark inputs")
+    digest = hashlib.sha256()
+    for index, item in enumerate(data):
+        array = host(item)
+        if index == 0:
+            primary = array
+        digest.update(repr((array.shape, array.dtype.str)).encode())
+        digest.update(array.tobytes())
+    return primary, digest.hexdigest()
+
+
 def measure(xp, args, workloads, fixtures=None):
     import numpy as np
     timings = []
     for case, parameters, operations in workloads:
-        for name, (data, call) in operations.items():
-            host = xp.asnumpy(data) if xp.__name__ == "cupy" else data
-            digest = hashlib.sha256(host.tobytes()).hexdigest()
+        for name, operation in operations.items():
+            data, call, *checks = operation
+            host, digest = input_digest(xp, data)
             if fixtures is not None:
+                if isinstance(data, tuple):
+                    raise ValueError("C++ fixtures require one input")
                 # Stage the exact input and an untimed reference. The C++ process
                 # validates its output against this reference before timing.
                 reference = call()
@@ -70,6 +93,8 @@ def measure(xp, args, workloads, fixtures=None):
                 arrays = output if isinstance(output, tuple) else (output,)
                 if not isinstance(arrays[0], xp.ndarray):
                     raise RuntimeError(f"Unexpected output backend for {name}")
+                for check in checks:
+                    check(output)
                 del arrays, output
             median = statistics.median(samples)
             print(f"{case} {name} median={median:.4f} ms")

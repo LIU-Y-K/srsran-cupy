@@ -38,11 +38,11 @@ SRSRAN_UPSTREAM_ROOT="$UPSTREAM" python -B tools/run_tests.py --modules group3 -
 
 Python 3.11 起，`IntEnum` 的默认字符串变为整数。[公共 pytest 配置](../tests/conftest.py)为 2 号的 `ModulationScheme` 和 6 号的 `BaseGraph` 保留 Python 3.10 的自动参数名，例如 `ModulationScheme.PI_2_BPSK` 和 `BaseGraph.BG1`。显式 ID 优先，其他枚举及普通整数沿用 pytest 默认规则。收集和执行均按完整 ID 精确核对。
 
-模块 JSON 的 `tests.core` 是核心数量，`tests.added` 列出新增 ID，`tests.selected` 与 `tests.executed_ids` 分别记录选中与实际执行 ID。CSV 和 Markdown 报告列明新增数量，Orin 公开摘要只发布计数。下表列核心数。2 号核心已包含 #22 的 4 项 Gold 非法配置、3 项全长扰码和 1 项 LLR 半整数远离零量化，CuPy 另含 3 项缓冲区复用。该量化用例已随 [#49](https://github.com/Triwalt/srsran-cupy/issues/49) 对齐 RFC 0001-D2 的 float32 先除后乘与半整数远离零规则。
+模块 JSON 的 `tests.core` 是核心数量，`tests.added` 列出新增 ID，`tests.selected` 与 `tests.executed_ids` 分别记录选中与实际执行 ID。CSV 和 Markdown 报告列明新增数量，Orin 公开摘要只发布计数。下表列核心数。2 号核心已包含 #22 的 4 项 Gold 非法配置、3 项全长扰码与 2 项 LLR 半整数远离零量化，CuPy 另含 3 项缓冲区复用。两项量化用例均已随 [#49](https://github.com/Triwalt/srsran-cupy/issues/49) 对齐 RFC 0001-D2 的 float32 先除后乘与半整数远离零规则，其中原名 `test_llr_quantization_rounds_half_to_even_pending_issue1_q3` 仅为满足 Orin 历史核心 ID 单调递增兼容而保留，执行独立的正负半整数与相邻 float32 边界回归。
 
 | 模块 | 核心 NumPy / CuPy | 另核对的内部覆盖 | 计时 |
 |---|---|---|---|
-| group2 | 1,682 / 1,691 | 10 组调制及同输入 ci8 重建、12 组软硬解调、48 项异常边界，CuPy 另有 6 项 GPU 核对照 | 30 项，调制、软解调、扰码解扰、比特打包解包与 EVM |
+| group2 | 1,683 / 1,692 | 10 组调制及同输入 ci8 重建、12 组软硬解调、48 项异常边界，CuPy 另有 6 项 GPU 核对照 | 30 项，调制、软解调、扰码解扰、比特打包解包与 EVM |
 | group3 | 53 / 55 | 调制和解调各 25 组，按原编号、长度及误差判据 | 单端口两档 FFT 共 4 项，A/B 套件单独运行 |
 | group4 | 748 / 514 | 458 DMRS、118 低 PAPR、60 Gold，检查集合及信道计数 | 9 项，PBCH、低 PAPR、Gold |
 | group5 | 137 / 137 | 72 组均衡符号与噪声数值对照、54 组不支持配置的拒绝断言、9 项功能和边界、2 项估计闭环 | 暂无 |

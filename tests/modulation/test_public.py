@@ -220,6 +220,80 @@ def test_llr_quantization_rounds_half_away_from_zero() -> None:
     assert to_host(hard_decision(soft).bits).tolist() == [0]
 
 
+def test_llr_quantization_rounds_half_to_even_pending_issue1_q3() -> None:
+    f32 = np.float32
+    historical_core_id_compat_range24_inputs = np.array(
+        [-0.1, 0.1, -0.9, 0.9, -0.3, 0.3, -0.5, 0.5, -0.7, 0.7, -1.1, 1.1, -1.5, 1.5, -23.9, 23.9],
+        dtype=f32,
+    )
+    d2_half_away_from_zero_range24_expected = [
+        -1, 1, -4, 4, -2, 2, -3, 3, -4, 4, -6, 6, -8, 8, -120, 120,
+    ]
+    assert to_host(quantize_llr(xp.asarray(historical_core_id_compat_range24_inputs), 24.0)).tolist() == (
+        d2_half_away_from_zero_range24_expected
+    )
+    range24_ulp_neighbors = np.stack(
+        (
+            np.nextafter(historical_core_id_compat_range24_inputs, f32(-np.inf)),
+            historical_core_id_compat_range24_inputs,
+            np.nextafter(historical_core_id_compat_range24_inputs, f32(np.inf)),
+        ),
+        axis=1,
+    ).ravel()
+    assert np.array_equal(
+        to_host(quantize_llr(xp.asarray(range24_ulp_neighbors), 24.0)),
+        _scalar_quantize_reference(range24_ulp_neighbors, 24.0),
+    )
+
+    historical_core_id_compat_range20_inputs = np.array(
+        [-0.25, 0.25, -0.75, 0.75, -1.25, 1.25, -1.75, 1.75, -19.916666, 19.916666],
+        dtype=f32,
+    )
+    d2_half_away_from_zero_range20_expected = [-2, 2, -5, 5, -8, 8, -11, 11, -119, 119]
+    assert to_host(quantize_llr(xp.asarray(historical_core_id_compat_range20_inputs), 20.0)).tolist() == (
+        d2_half_away_from_zero_range20_expected
+    )
+    range20_ulp_neighbors = np.stack(
+        (
+            np.nextafter(historical_core_id_compat_range20_inputs, f32(-np.inf)),
+            historical_core_id_compat_range20_inputs,
+            np.nextafter(historical_core_id_compat_range20_inputs, f32(np.inf)),
+        ),
+        axis=1,
+    ).ravel()
+    assert np.array_equal(
+        to_host(quantize_llr(xp.asarray(range20_ulp_neighbors), 20.0)),
+        _scalar_quantize_reference(range20_ulp_neighbors, 20.0),
+    )
+
+    mapper = DemodulationMapper()
+    qpsk_gain = f32(f32(2.0) * f32(math.sqrt(2.0)))
+    qpsk_re = (range24_ulp_neighbors / qpsk_gain).astype(f32)
+    qpsk_im = (-range24_ulp_neighbors / qpsk_gain).astype(f32)
+    qpsk_symbols = (qpsk_re + 1j * qpsk_im).astype(np.complex64)
+    qpsk_nvar = np.ones(range24_ulp_neighbors.size, dtype=f32)
+    qpsk_soft = to_host(
+        mapper.demodulate_soft(xp.asarray(qpsk_symbols), xp.asarray(qpsk_nvar), ModulationScheme.QPSK)
+    ).reshape(-1, 2)
+    qpsk_phys_bit0 = (qpsk_gain * qpsk_re).astype(f32)
+    qpsk_phys_bit1 = (qpsk_gain * qpsk_im).astype(f32)
+    assert np.array_equal(qpsk_soft[:, 0], to_host(quantize_llr(xp.asarray(qpsk_phys_bit0), 24.0)))
+    assert np.array_equal(qpsk_soft[:, 1], to_host(quantize_llr(xp.asarray(qpsk_phys_bit1), 24.0)))
+
+    qam16_slope = f32(f32(4.0) / np.sqrt(f32(10.0)))
+    qam16_amp = f32(0.25)
+    qam16_re = np.where(range20_ulp_neighbors >= f32(0.0), qam16_amp, -qam16_amp).astype(f32)
+    qam16_first_re = (qam16_slope * qam16_re).astype(f32)
+    qam16_nvar = np.abs(qam16_first_re / range20_ulp_neighbors).astype(f32)
+    qam16_symbols = (qam16_re + 1j * np.zeros_like(qam16_re)).astype(np.complex64)
+    qam16_phys_bit0 = (qam16_first_re * (f32(1.0) / qam16_nvar).astype(f32)).astype(f32)
+    qam16_soft = to_host(
+        mapper.demodulate_soft(xp.asarray(qam16_symbols), xp.asarray(qam16_nvar), ModulationScheme.QAM16)
+    ).reshape(-1, 4)
+    assert np.array_equal(qam16_soft[:, 0], to_host(quantize_llr(xp.asarray(qam16_phys_bit0), 20.0)))
+    assert np.array_equal(qam16_soft[:, 0], _scalar_quantize_reference(qam16_phys_bit0, 20.0))
+
+
 @pytest.mark.parametrize("range_limit", [24.0, 20.0])
 def test_quantize_llr_matches_scalar_reference_on_720_boundaries(range_limit: float) -> None:
     x720 = _build_720_boundary_inputs(range_limit)

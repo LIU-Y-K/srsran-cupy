@@ -48,8 +48,8 @@
 
 1. 10 组调制向量与 12 组软、硬解调向量要求逐位一致，软比特与硬比特差异数均为 0。
 2. 异常边界覆盖无穷、`NaN`、零符号以及非法噪声方差，在全部 6 种调制下逐一执行。
-3. 独立参考覆盖 TS 38.211 Gold 递推、pi/2-BPSK 解析公式、MSB 打包参考、LLR 加法饱和规则，以及基于精确十进制半整数远离零舍入的 720 项 `float32` 直接量化与符号级解调边界回归（含 `0x3effffff` 二次舍入边界与 `range_limit` 24/20 双档）。
-4. `test_public.py` 验证扰码与 `sequences.gold_bits` 一致、输出留在当前后端、LLR 有限范围、长序列缓冲复用覆写，以及 GPU 核与 NumPy 参考逐位一致。
+3. 独立参考覆盖 TS 38.211 Gold 递推、pi/2-BPSK 解析公式、MSB 打包参考、LLR 加法饱和规则，以及基于精确十进制半整数远离零舍入的 720 项 `float32` 直接量化与符号级解调边界回归（含 `0x3effffff` 二次舍入边界与 `range_limit` 24 与 20 双档）。
+4. `test_public.py` 验证扰码与 `sequences.gold_bits` 一致、输出留在当前后端、LLR 有限范围、长序列缓冲复用覆写，以及 GPU 核与 NumPy 参考逐位一致。其中 `test_llr_quantization_rounds_half_away_from_zero` 与历史用例名 `test_llr_quantization_rounds_half_to_even_pending_issue1_q3` 同时保留在双端核心清单（NumPy 1683 项、CuPy 1692 项）中，后者仅为满足 Orin 宿主机历史核心 ID 单调递增校验兼容而保留，断言同样严格执行 RFC 0001-D2 的 `float32` 先除后乘与半整数远离零规则，并针对 `range_limit` 24 与 20 双档的独立正负半整数、相邻 `float32` 边界及 QPSK 与 16QAM 符号级输出做独立回归。
 
 ```bash
 SRSRAN_CUPY_BACKEND=numpy python -B -m pytest -q -ra -m "not gpu" tests/modulation
@@ -59,7 +59,10 @@ python -B tools/run_tests.py --modules group2 --backend both --no-bench
 
 ## 性能基准与复现命令
 
-2 号模块已接入统一基准入口 `bench/modulation/cases.py`，由 `tools/modules.json` 注册 `operations = 30`，所有输入均在主机端固定随机种子确定性生成并同步校验双端输入 SHA-256 一致性，每项在计时前执行闭环或自逆校验，所有基准算子返回当前后端驻留的 `xp.ndarray`。
+2 号模块已接入统一基准入口 `bench/modulation/cases.py`，由 `tools/modules.json` 注册 `operations = 30`，所有输入均在主机端固定随机种子确定性生成并按主输入数组计算 `input_sha256` 进行双端配对，每项在计时前执行闭环或自逆校验，所有基准算子返回当前后端驻留的 `xp.ndarray`。
+
+1. 计时口径中，EVM 基准通过 `EvmCalculator.calculate` 计算 Python 浮点标量后再封装为长度为 1 的后端 `float32` 数组，因此在 CuPy 端包含标量主机回读与单元素重新上传开销。
+2. 指纹与校验分工中，框架记录的 `input_sha256` 仅覆盖每个操作声明的主输入数组（例如 `demodulate_soft` 与 `evm` 对应的 `rx_symbols`），而全部参与计算的输入数组（含 `noise_vars` 与 `soft_bits` 等辅助张量）均在计时前由固定种子确定性构造并完成形状、类型、设备与闭环数值校验，双端一致性同步由基准自测覆盖。
 
 | 算子类别 | 覆盖配置 | 规模 | 计时项数 |
 |---|---|---|---:|

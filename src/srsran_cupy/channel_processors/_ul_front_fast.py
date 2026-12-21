@@ -5,6 +5,7 @@
 """
 
 import math
+from threading import local
 
 from ..common.backend import xp as cp, GPU, to_host
 if GPU:
@@ -19,16 +20,55 @@ from ._ul_dsp import _RC, _symbol_epochs
 from ._public_estimation import estimate as public_estimate
 
 
-def _virtual_edges(ls, n):
-    """同时外推左右两端的虚拟导频，返回 [带边, 端口, 导频]。"""
-    edge = cp.stack((ls[:, :n], ls[:, -n:]))
+if GPU:
+    # 输入是 angle 的主值，相邻差最多 2π。按 unwrap 的 float32 运算顺序
+    # 处理 ±π 边界，前缀和仍交给 CuPy，避免改变多次折返时的舍入。
+    _phase_delta = cp.ElementwiseKernel(
+        'float32 left, float32 right, float32 pi', 'float32 correction',
+        '''
+        float d = right - left;
+        float x = d + pi;
+        float period = 2 * pi;
+        float y = x < 0 ? x + period : (x >= period ? x - period : x);
+        float wrapped = y - pi;
+        if (wrapped == -pi && d > 0) wrapped = pi;
+        correction = fabsf(d) < pi ? 0.0f : wrapped - d;
+        ''', 'group9_audit_phase_delta')
+    _interpolate = cp.ElementwiseKernel(
+        'raw complex64 h, int32 width', 'complex64 value',
+        '''
+        int k = i / 2;
+        value = h[k];
+        if ((i & 1) && (k + 1) % width != 0) {
+            complex<float> d = h[k + 1] - value;
+            value += complex<float>(__fmul_rn(d.real(), 0.5f), __fmul_rn(d.imag(), 0.5f));
+        }
+        ''', 'group9_audit_interpolate')
+
+
+def _unwrap_edges(phase):
+    if not GPU:
+        return cp.unwrap(phase, axis=-1).astype(cp.float32)
+    delta = _phase_delta(phase[..., :-1], phase[..., 1:], cp.float32(math.pi))
+    phase[..., 1:] += cp.cumsum(delta, axis=-1)
+    return phase
+
+
+def _edge_constants(n):
     x = cp.arange(n, dtype=cp.float32)
     centered = x - cp.float32((n - 1) / 2)
     denominator = cp.sum(centered * centered)
-    amplitude = cp.abs(edge)
-    phase = cp.unwrap(cp.angle(edge), axis=-1).astype(cp.float32)
-    # 只沿导频轴展开相位和拟合，避免两端或不同端口相互影响。
     offsets = cp.stack((centered - n, centered + n))[:, None, :]
+    return centered, denominator, offsets
+
+
+def _virtual_edges(ls, n, geometry=None):
+    """同时外推左右两端的虚拟导频，返回 [带边, 端口, 导频]。"""
+    edge = cp.stack((ls[:, :n], ls[:, -n:]))
+    centered, denominator, offsets = geometry or _edge_constants(n)
+    amplitude = cp.abs(edge)
+    phase = _unwrap_edges(cp.angle(edge))
+    # 只沿导频轴展开相位和拟合，避免两端或不同端口相互影响。
     values = cp.stack((amplitude, phase))
     mean = cp.mean(values, axis=-1, keepdims=True)
     slope = cp.sum(values * centered, axis=-1, keepdims=True) / denominator
@@ -45,7 +85,25 @@ def _audit_constants(cfg):
     return dmrs_epochs, half, coefs
 
 
-def _audit_arrays(received, cfg, pilots, constants, plans=None):
+_last_geometry = local()
+
+
+def _gpu_geometry(cfg):
+    """每线程只保留最近一组固定参数。换设备或流时重建，避免跨流读取。"""
+    stream = cp.cuda.get_current_stream()
+    key = (cp.cuda.Device().id, cfg.numerology, tuple(cfg.dmrs_symbols), cfg.rb_count)
+    if (getattr(_last_geometry, 'stream', None) is not stream or
+            _last_geometry.key != key):
+        constants = _audit_constants(cfg)
+        half = constants[1]
+        edges = _edge_constants(6 if cfg.rb_count == 1 else min(12, half))
+        _last_geometry.value = constants, edges
+        _last_geometry.key = key
+        _last_geometry.stream = stream
+    return _last_geometry.value
+
+
+def _audit_arrays(received, cfg, pilots, constants, plans=None, *, geometry=None):
     """重算公开估计器未返回的中间量，按端口批量保留。"""
     ports = cfg.rx_ports
     count, width = len(cfg.dmrs_symbols), cfg.rb_count * 6
@@ -55,14 +113,16 @@ def _audit_arrays(received, cfg, pilots, constants, plans=None):
     reference = pilots.reshape(count, width)
     pilot_energy = reference.real * reference.real + reference.imag * reference.imag
     products = received * cp.conj(reference) / pilot_energy
-    cfo = cp.zeros(len(ports), dtype=cp.float32)
     if count > 1:
         phase = cp.angle(cp.sum(products[:, 1] * cp.conj(products[:, 0]), axis=-1))
         cfo = (phase / (cp.float32(2 * math.pi) * (dmrs_epochs[1] - dmrs_epochs[0]))).astype(cp.float32)
-    rotations = cp.exp(-cp.complex64(2j * math.pi) * dmrs_epochs[None, :] * cfo[:, None]).astype(cp.complex64)
+        rotations = cp.exp(-cp.complex64(2j * math.pi) * dmrs_epochs[None, :] * cfo[:, None]).astype(cp.complex64)
+    else:
+        # 只有一个导频符号时 CFO 固定为零，保留复指数虚部的负零。
+        rotations = cp.full((len(ports), 1), complex(1., -0.), dtype=cp.complex64)
     ls = cp.mean(products * rotations[:, :, None], axis=1).astype(cp.complex64)
     nvirtual = 6 if cfg.rb_count == 1 else min(12, half)
-    edges = _virtual_edges(ls, nvirtual)
+    edges = _virtual_edges(ls, nvirtual, geometry)
     enlarged = cp.concatenate((edges[0], ls, edges[1]), axis=1)
     if _choose_conv_method is not None and _choose_conv_method(enlarged[0], coefs, 'same') == 'fft':
         fft_size = next_fast_len(enlarged.shape[-1] + coefs.size - 1)
@@ -86,10 +146,13 @@ def _audit_arrays(received, cfg, pilots, constants, plans=None):
     raw_noise = (cp.sum(cp.abs(residual) ** 2, axis=(1, 2)) / cp.float32(count * width - 1)).astype(cp.float32)
     rsrp = (cp.mean(cp.abs(filtered) ** 2, axis=-1) * cp.mean(pilot_energy)).astype(cp.float32)
     upstream_noise = cp.maximum(raw_noise, rsrp * cp.float32(1e-10))
-    frequency = cp.empty((len(ports), width * 2), dtype=cp.complex64)
-    frequency[:, ::2] = filtered
-    frequency[:, 1:-1:2] = filtered[:, :-1] + (filtered[:, 1:] - filtered[:, :-1]) * cp.float32(.5)
-    frequency[:, -1] = filtered[:, -1]
+    if GPU:
+        frequency = _interpolate(filtered, width, size=filtered.size * 2).reshape(len(ports), -1)
+    else:
+        frequency = cp.empty((len(ports), width * 2), dtype=cp.complex64)
+        frequency[:, ::2] = filtered
+        frequency[:, 1:-1:2] = filtered[:, :-1] + (filtered[:, 1:] - filtered[:, :-1]) * cp.float32(.5)
+        frequency[:, -1] = filtered[:, -1]
     return received, pilot_energy, ls, filtered, coefs, frequency, raw_noise, upstream_noise, rsrp, residual
 
 
@@ -99,6 +162,11 @@ def _audit_ports(received, cfg, pilots, stages):
     if GPU:
         from ._audit_graph import replay_if_active
         arrays = replay_if_active(received, cfg, pilots)
+        if arrays is None:
+            constants, geometry = _gpu_geometry(cfg)
+            epochs, half, coefs = constants
+            # 滤波系数会作为可写阶段交给调用方，不能暴露缓存本体。
+            arrays = _audit_arrays(received, cfg, pilots, (epochs, half, coefs.copy()), geometry=geometry)
     if arrays is None:
         arrays = _audit_arrays(received, cfg, pilots, _audit_constants(cfg))
     received, pilot_energy, ls, filtered, coefs, frequency, raw_noise, upstream_noise, rsrp, residual = arrays

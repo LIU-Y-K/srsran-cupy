@@ -23,6 +23,47 @@ def fixture(direction, index):
 
 
 class TestUlPrimitives(unittest.TestCase):
+    def test_edge_phase_boundaries(self):
+        from srsran_cupy.channel_processors._ul_front_fast import _unwrap_edges
+
+        pi = np.float32(np.pi)
+        points = np.array([0., -0., pi, -pi, pi / 2, -pi / 2], np.float32)
+        points = np.concatenate((points, np.nextafter(points, np.float32(0))))
+        rng = np.random.default_rng(3726)
+        for n in (5, 6, 7):
+            phase = xp.asarray(np.concatenate((rng.choice(points, (64, n)),
+                                               rng.uniform(-pi, pi, (64, n)).astype(np.float32))))
+            expected = xp.unwrap(phase, axis=-1).astype(xp.float32)
+            actual = _unwrap_edges(phase.copy())
+            self.assertEqual(to_host(expected).tobytes(), to_host(actual).tobytes())
+
+    def test_audit_geometry_and_interpolation(self):
+        from types import SimpleNamespace
+        from srsran_cupy.channel_processors._ul_front_fast import _audit_ports
+
+        rng = np.random.default_rng(704)
+        for rb, symbols in ((1, (2,)), (2, (2, 8)), (12, (3, 9)), (12, (2, 8))):
+            cfg = SimpleNamespace(rb_count=rb, rx_ports=(0, 1), numerology=0, dmrs_symbols=symbols)
+            size = rb * 6 * len(symbols)
+            pilots = xp.ones(size, xp.complex64)
+            received = xp.asarray(rng.normal(size=(2, size, 2)).astype(np.float32)
+                                  .view(np.complex64).reshape(2, size))
+            first, second = {}, {}
+            _audit_ports(received, cfg, pilots, first)
+            key = 'rx_port0_estimator_filter'
+            saved = first[key].copy()
+            first[key].fill(0)
+            _audit_ports(received * xp.complex64(1j), cfg, pilots, second)
+            np.testing.assert_array_equal(to_host(saved), to_host(second[key]))
+            for port in cfg.rx_ports:
+                prefix = f'rx_port{port}_'
+                h = second[prefix + 'dmrs_filtered']
+                actual = second[prefix + 'channel_frequency_complex64']
+                expected = xp.repeat(h, 2)
+                expected[1:-1:2] = h[:-1] + (h[1:] - h[:-1]) * xp.float32(.5)
+                self.assertEqual(to_host(expected).tobytes(), to_host(actual).tobytes())
+                self.assertFalse(bool(xp.all(h == first[prefix + 'dmrs_filtered'])))
+
     def test_short_uci_batch_matches_individual_decisions(self):
         from srsran_cupy.channel_processors._ul_uci_short import decode_blocks
 

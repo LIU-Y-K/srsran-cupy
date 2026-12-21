@@ -299,7 +299,7 @@ def test_lower_phy_core():
 
 def test_modulation_registration():
     spec = MODULES["group2"]
-    assert not spec.operations and not spec.cpp
+    assert spec.operations == 30 and not spec.cpp
     assert "group2" not in PYTEST_ONLY and spec.dependencies == ("group4",)
     for group in ("group2", "group4", "group5", "group8"):
         assert "test_modulation_link" in MODULES[group].integration

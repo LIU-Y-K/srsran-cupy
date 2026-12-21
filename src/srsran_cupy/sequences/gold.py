@@ -76,7 +76,8 @@ def _gpu_seeds(c_init: Any):
     # after this call when measuring compute-only latency.
     if bool(cupy.any(raw < 0).item()) or bool(cupy.any(raw > MAX_C_INIT).item()):
         raise ValueError(f"c_init must be in [0, {MAX_C_INIT}]")
-    return raw.astype(cupy.uint32, copy=False), scalar
+    # RawKernel reads seeds[b] through a flat pointer without array strides.
+    return cupy.ascontiguousarray(raw, dtype=cupy.uint32), scalar
 
 
 def gold_bits_cpu(c_init: Any, length: int, offset: int = 0) -> np.ndarray:

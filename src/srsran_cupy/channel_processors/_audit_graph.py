@@ -1,12 +1,29 @@
 """9 号固定几何的单流审计加速。只在显式作用域内持有一张图。"""
 
 from contextlib import contextmanager
-from threading import local
+import gc
+from threading import local, RLock
 from types import SimpleNamespace
 
 from ..common.backend import GPU, xp
 
 _state = local()
+_capture_lock = RLock()
+
+
+@contextmanager
+def _capture_workspace(allocator):
+    # 循环回收可能在捕获期间触发旧显存的 cudaFree，使整张图失效。
+    # GC 开关是进程级的，串行化本模块的短捕获区，预热和重放不持锁。
+    with _capture_lock, xp.cuda.using_allocator(allocator):
+        enabled = gc.isenabled()
+        try:
+            if enabled:
+                gc.disable()
+            yield
+        finally:
+            if enabled:
+                gc.enable()
 
 
 def _geometry(cfg):
@@ -41,11 +58,16 @@ class _Replay:
                 raise NotImplementedError('audit graph requires the FFT convolution path')
             fft_size = front.next_fast_len(probe.size + coefs.size - 1)
             # 不借用 CuPy 的 FFT 缓存。即使缓存逐出，图使用的工作区仍由本实例持有。
-            self.plans = tuple(cufft.Plan1d(fft_size, cufft.CUFFT_C2C, batch)
-                               for batch in (len(ports), 1))
-            args = self.rx, cfg, self.pilots, self.constants, self.plans
+            self.plan = cufft.Plan1d(fft_size, cufft.CUFFT_C2C, len(ports))
+            # 固定几何的拟合参数、滤波器频谱只算一次。图只记录地址，
+            # 因此这些数组必须由会话持有，不能依赖普通路径的线程缓存。
+            self.edges = front._edge_constants(n)
+            with cufft.Plan1d(fft_size, cufft.CUFFT_C2C, 1):
+                self.filters = {fft_size: xp.fft.fft(coefs, fft_size)}
+            args = self.rx, cfg, self.pilots, self.constants, self.plan
+            options = dict(geometry=self.edges, spectra=self.filters)
             # 预热后按申请顺序保留每块内存。只预热内存池仍可能因碎片在捕获中触发 cudaMalloc。
-            sample = front._audit_arrays(*args)
+            sample = front._audit_arrays(*args, **options)
             # 一次重放的所有审计结果共用一块连续存储，按 complex64 对齐。
             self.layout = []
             offset = 0
@@ -64,7 +86,7 @@ class _Replay:
                 return ptr
 
             with xp.cuda.using_allocator(reserve):
-                front._audit_arrays(*args)
+                front._audit_arrays(*args, **options)
             blocks = iter(self.workspace)
 
             def reuse(size):
@@ -74,10 +96,10 @@ class _Replay:
                 return block[1]
 
             capture.synchronize()
-            with xp.cuda.using_allocator(reuse):
+            with _capture_workspace(reuse):
                 capture.begin_capture(mode=xp.cuda.runtime.streamCaptureModeThreadLocal)
                 try:
-                    for target, a in zip(targets, front._audit_arrays(*args)):
+                    for target, a in zip(targets, front._audit_arrays(*args, **options)):
                         xp.copyto(target, a)
                 finally:
                     self.graph = capture.end_capture()

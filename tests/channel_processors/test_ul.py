@@ -301,6 +301,23 @@ decode_short(xp.asarray([120, 120], dtype=xp.int8), 1, 2)
 
 
 class TestUlOfficial(unittest.TestCase):
+    def test_capture_restores_gc_on_error(self):
+        from contextlib import nullcontext
+        from unittest.mock import patch
+        from srsran_cupy.channel_processors import _audit_graph as graph
+
+        # 模拟分配失败，不依赖实机或特定的 GC 触发时刻。
+        with patch.object(graph, 'xp') as backend, patch.object(graph, 'gc') as collector:
+            backend.cuda.using_allocator.side_effect = lambda _: nullcontext()
+            for enabled in (True, False):
+                collector.reset_mock()
+                collector.isenabled.return_value = enabled
+                with self.assertRaisesRegex(RuntimeError, 'capture failed'):
+                    with graph._capture_workspace(None):
+                        raise RuntimeError('capture failed')
+                self.assertEqual(collector.disable.call_count, int(enabled))
+                self.assertEqual(collector.enable.call_count, int(enabled))
+
     def test_scoped_audit_replay(self):
         from contextlib import nullcontext
         from unittest.mock import patch
@@ -321,12 +338,19 @@ class TestUlOfficial(unittest.TestCase):
             with guard:
                 first = pusch_rx(grid, cfg)
                 second = pusch_rx(changed, cfg)
+            # 阶段数组可写，修改历史滤波系数不能污染图持有的固定参数。
+            key = 'front_rx_port0_estimator_filter'
+            scratch = pusch_rx(grid, cfg)
+            scratch.stages[key].fill(0)
+            third = pusch_rx(grid, cfg)
+            self.assertFalse(bool(xp.any(scratch.stages[key])))
+            np.testing.assert_array_equal(to_host(expected.stages[key]), to_host(third.stages[key]))
             if GPU:
                 with self.assertRaises(RuntimeError), audit_replay(cfg):
                     self.fail('nested session')
             alt, raw_alt, _ = fixture('pusch', 2)
             self.assertTrue(pusch_rx(xp.asarray(raw_alt), alt).tb_crc_ok)
-        for ref, actual in ((expected, first), (other, second)):
+        for ref, actual in ((expected, first), (other, second), (expected, third)):
             self.assertEqual(ref.diagnostics, actual.diagnostics)
             self.assertEqual(ref.stages.keys(), actual.stages.keys())
             for key, value in ref.stages.items():

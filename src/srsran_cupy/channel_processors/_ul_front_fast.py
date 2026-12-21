@@ -139,7 +139,7 @@ def _gpu_geometry(cfg):
     return _last_geometry.value
 
 
-def _audit_arrays(received, cfg, pilots, constants, plans=None, *, geometry=None, spectra=None):
+def _audit_arrays(received, cfg, pilots, constants, plan=None, *, geometry=None, spectra=None):
     """重算公开估计器未返回的中间量，按端口批量保留。"""
     ports = cfg.rx_ports
     count, width = len(cfg.dmrs_symbols), cfg.rb_count * 6
@@ -162,7 +162,7 @@ def _audit_arrays(received, cfg, pilots, constants, plans=None, *, geometry=None
     enlarged = cp.concatenate((edges[0], ls, edges[1]), axis=1)
     if _choose_conv_method is not None and _choose_conv_method(enlarged[0], coefs, 'same') == 'fft':
         fft_size = next_fast_len(enlarged.shape[-1] + coefs.size - 1)
-        if plans is None:
+        if plan is None:
             spectrum = cp.fft.fft(enlarged, fft_size, axis=-1)
             filter_spectrum = spectra.get(fft_size) if spectra is not None else None
             if filter_spectrum is None:
@@ -171,12 +171,9 @@ def _audit_arrays(received, cfg, pilots, constants, plans=None, *, geometry=None
                     spectra[fft_size] = filter_spectrum
             convolution = cp.fft.ifft(spectrum * filter_spectrum, fft_size, axis=-1)
         else:
-            with plans[0]:
+            with plan:
                 spectrum = cp.fft.fft(enlarged, fft_size, axis=-1)
-            with plans[1]:
-                filter_spectrum = cp.fft.fft(coefs, fft_size)
-            with plans[0]:
-                convolution = cp.fft.ifft(spectrum * filter_spectrum, fft_size, axis=-1)
+                convolution = cp.fft.ifft(spectrum * spectra[fft_size], fft_size, axis=-1)
         filtered = convolution[:, half + nvirtual:half + nvirtual + width].astype(cp.complex64)
     else:
         filtered = cp.stack([cp.convolve(edge, coefs, 'same')[nvirtual:nvirtual + width]

@@ -322,7 +322,7 @@ def test_modulation_registration():
 
 def test_group5_registration(tmp_path):
     spec = MODULES["group5"]
-    assert not spec.operations and not spec.cpp
+    assert spec.operations == 3 and not spec.cpp
     assert "group5" not in PYTEST_ONLY
     assert "test_precoding_equalization" in spec.integration
     assert "test_precoding_equalization" in MODULES["group8"].integration

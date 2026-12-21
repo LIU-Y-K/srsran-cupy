@@ -147,6 +147,32 @@ def test_fixed_observations_rechecked_before_success():
     assert not ok and d['fixed_constraint_violations'] > 0
 
 
+def test_recovered_int8_goes_directly_to_decoder():
+    from unittest.mock import patch
+
+    ldpc = coding._public_ldpc.ldpc
+    recover, decode = ldpc.rate_dematch, ldpc.decode
+    inputs = []
+
+    def record(*args, **kwargs):
+        result = recover(*args, **kwargs)
+        inputs.append(result.llrs)
+        return result
+
+    def check_input(row, *args, **kwargs):
+        assert row is inputs[-1] and row.dtype == xp.int8
+        return decode(row, *args, **kwargs)
+
+    with patch.object(ldpc, 'rate_dematch', record), patch.object(ldpc, 'decode', check_input):
+        _, _, stages, diag = coding.decode_transport_block(xp.full(510, 90, xp.int8), cfg(), 510)
+    assert len(inputs) == 1
+    trace = stages['cb_0_recovered_llr']
+    assert trace.dtype == xp.float32
+    pad = 2 * diag['Zc']
+    equal(trace[:pad], xp.zeros(pad, xp.float32))
+    equal(trace[pad:], inputs[0].astype(xp.float32))
+
+
 def test_input_validation():
     c = cfg()
     for bad in (-128, -126, -121, 121, 126):

@@ -18,6 +18,15 @@ from ._ul_front_fast import estimate_ports, soft_demodulate_fast
 
 _QM = {'QPSK': 2, '16QAM': 4, '64QAM': 6, '256QAM': 8}
 
+if GPU:
+    # 在归约时直接检查复数，避免先写一整张布尔网格。能量仍按 BF16 舍入后判断。
+    _finite_grid = cp.ReductionKernel(
+        'complex64 x', 'int32 ok', 'isfinite(x.real()) && isfinite(x.imag())',
+        'a & b', 'ok = a', '1', 'group9_finite_grid')
+    _pilot_energy = cp.ReductionKernel(
+        'complex64 x', 'int32 present', 'abs(x) > 0.0f',
+        'a | b', 'present = a', '0', 'group9_pilot_energy')
+
 
 def _plan(cfg):
     """按 Point A 坐标提取数据和导频位置，数据 RE 保留 UCI 和 DC 所占位置。"""
@@ -95,11 +104,11 @@ def _validate(grid, cfg):
     if not cfg['dmrs_symbols'] or sorted(set(cfg['dmrs_symbols'])) != cfg['dmrs_symbols'] or any(
             not cfg['start_symbol'] <= s < cfg['start_symbol'] + cfg['nof_symbols'] for s in cfg['dmrs_symbols']):
         raise ValueError('invalid DMRS symbols')
-    if not bool(cp.all(cp.isfinite(grid))):
+    if not bool(_finite_grid(grid) if GPU else cp.all(cp.isfinite(grid))):
         raise ValueError('grid contains nonfinite samples')
 
 
-def receive(grid, cfg, *, allow_empty=False):
+def receive(grid, cfg, *, allow_empty=False, audit=True):
     """返回 (解扰后的 int8 LLR, uint8 Gold, 所选后端阶段数组, JSON 诊断信息)。
 
     数据 RE 保留 UCI 占位和 DC 位置，按符号、子载波、比特顺序展开，比特索引变化最快。
@@ -112,7 +121,10 @@ def receive(grid, cfg, *, allow_empty=False):
     pilots = _pilots(cfg)
     ports = cfg['rx_ports']
     rounded = bf16_compatible(grid)
-    if not bool(cp.any(cp.abs(rounded[cp.asarray(ports)[:, None], pl[None, :], pk[None, :]]) > 0)):
+    # 常规整组端口直接复用网格。子集或乱序端口只重排一次。
+    selected = rounded if tuple(ports) == tuple(range(rounded.shape[0])) else rounded[cp.asarray(ports)]
+    received = selected[:, pl, pk]
+    if not bool(_pilot_energy(received) if GPU else cp.any(cp.abs(received) > 0)):
         if allow_empty and not bool(cp.any(grid)):
             # 无参考能量时不能估计信道。每个数据位保留位置、不给置信度，
             # 后续照常执行 UCI 解复用、短块检测与 UL-SCH 译码。
@@ -130,10 +142,10 @@ def receive(grid, cfg, *, allow_empty=False):
     stages = {'rx_grid_complex64': grid, 'rx_grid_bf16': rounded,
               'rx_data_l': dl, 'rx_data_k': dk, 'rx_dmrs_l': pl, 'rx_dmrs_k': pk}
     protocol = SimpleNamespace(**cfg)
-    h, noise, est = estimate_ports(rounded, protocol, pilots, pl, pk, 1e-6)
+    h, noise, est = estimate_ports(selected, protocol, pilots, received, 1e-6, audit=audit)
     stages.update(est)
     channel = h[:, dl, dk]
-    data = rounded[cp.asarray(ports)[:, None], dl[None, :], dk[None, :]]
+    data = selected[:, dl, dk]
     equalized, variance = public_equalize(data, channel, noise)
     before_idft = equalized.copy()
     if cfg['transform_precoding']:
@@ -143,10 +155,18 @@ def receive(grid, cfg, *, allow_empty=False):
     gold = gold_bits((cfg['rnti'] << 15) + cfg['n_id'], int(quantized.size))
     descrambled = descramble_llr(quantized, gold)
     finite = cp.isfinite(variance)
-    count = int(cp.count_nonzero(finite))
+    # DC 擦除时布尔索引已求出紧凑长度，避免再同步读取一次 count_nonzero。
+    dc = cfg['dc_position']
+    first_k = 12 * (cfg['bwp_start_rb'] + cfg['rb_start'])
+    if dc is not None and first_k <= dc < first_k + 12 * cfg['rb_count']:
+        observed = variance[finite]
+        count = observed.size
+    else:
+        count = int(cp.count_nonzero(finite))
+        observed = variance if count == variance.size else variance[finite]
     if not count:
         raise ValueError('PUSCH channel estimate has no usable data RE')
-    sinr = float(-10 * cp.log10(cp.mean(variance[finite])))
+    sinr = float(-10 * cp.log10(cp.mean(observed)))
     stages.update(rx_channel_data=channel, rx_noise_variance=noise, rx_data_re=data,
                   rx_equalized_frequency=before_idft, rx_equalized_symbols=equalized,
                   rx_equalized_noise_variance=variance, rx_llr_float=llr_float,
@@ -163,7 +183,8 @@ def receive(grid, cfg, *, allow_empty=False):
                        equalizer='single-layer multiport ZF with matched-filter combining',
                        soft_demodulator=('modulation.DemodulationMapper' if cfg['modulation'] == 'QPSK'
                                          else 'channel_processors.soft_demodulate'),
-                       audit_only='LS, filter, residual and frequency interpolation recomputed separately',
+                       audit_only=('LS, filter, residual and frequency interpolation recomputed separately'
+                                   if audit else 'independent estimator audit omitted'),
                        llr_convention='log(P0/P1), positive=0', llr_quantization='round away from zero; clip +/-120',
                        payload_backend='CuPy CUDA' if GPU else 'NumPy CPU', host_payload_fallback=False,
                        bf16_compatibility=True, rx_observation_valid=True)

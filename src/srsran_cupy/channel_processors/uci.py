@@ -10,7 +10,7 @@ import math
 from array import array
 from functools import lru_cache
 from ..common.backend import xp as cp, GPU, to_host
-from ._ul_uci_short import decode_short
+from ._ul_uci_short import decode_blocks
 
 _Q = {'QPSK': 2, '16QAM': 4, '64QAM': 6, '256QAM': 8}
 _Z = sorted(z for g in ((2,4,8,16,32,64,128,256), (3,6,12,24,48,96,192,384),
@@ -143,7 +143,26 @@ def _schedule(symbols, *values):
         offsets[name] = slice(start, len(packed))
     if packed.itemsize != 4:
         raise RuntimeError("Expected 32-bit resource indices")
-    return packed.tobytes(), offsets, meta
+    # 保留完整审计坐标。只有覆盖全部输入且顺序不变时才可省去 gather。
+    sch = indices['ulsch']
+    identity = (not indices['puncture'] and len(sch) * meta['bits_per_re'] == meta['input_bits']
+                and all(pos == i for i, pos in enumerate(sch)))
+    return packed.tobytes(), offsets, meta, identity
+
+
+if GPU:
+    # 索引按 RE 排列，特殊位置按每个 Qm 比特组重新计数。直接取原码字的 Gold，
+    # 不需要先复制两份紧凑的 LLR 和 Gold 再逐列改符号。
+    _gather_short = cp.ElementwiseKernel(
+        'raw int8 llr, raw uint8 gold, raw int32 re, int32 width, int32 q, int32 bits',
+        'int8 out', '''
+        const int col = i % q;
+        const int pos = re[i / width] * width + i % width;
+        int flip = 0;
+        if (col == 1 && bits == 1) flip = gold[pos-1] ^ gold[pos];
+        if (col >= 2) flip = gold[pos];
+        out = llr[pos] * (1 - 2 * flip);
+        ''', 'group9_gather_short_uci')
 
 
 def _placeholder(x, gold, bits, q):
@@ -164,7 +183,7 @@ def demux_decode(llr, gold, cfg):
         if not isinstance(x,cp.ndarray) or x.dtype!=dtype or x.ndim!=1 or not x.flags.c_contiguous:
             raise TypeError(f'{name} must be a one-dimensional contiguous {dtype} on the selected backend array')
     if gold.size != llr.size: raise ValueError('gold and llr lengths differ')
-    buf, offsets, template = _schedule(tuple(cfg['dmrs_symbols']), *(cfg.get(k) for k in _FIELDS))
+    buf, offsets, template, identity = _schedule(tuple(cfg['dmrs_symbols']), *(cfg.get(k) for k in _FIELDS))
     # 复制可变诊断字段，避免并发调用共享同一调度缓存时相互覆盖。
     meta = {**template, 'payload_bits': template['payload_bits'].copy(),
             'symbols': [s.copy() for s in template['symbols']]}
@@ -181,23 +200,40 @@ def demux_decode(llr, gold, cfg):
         punctured[gpu_idx['puncture']] = 0
     statuses = {}
     outputs = []
-    for name in ('harq','csi1','csi2'):
+    names = ('harq', 'csi1', 'csi2')
+    blocks = []
+    for name in names:
         n = meta['payload_bits'][name]
         # HARQ-ACK 从打孔前的数据提取，后续 UCI 使用已擦除这些位置的数据。
         source = rows if name=='harq' else punctured
-        data = source[gpu_idx[name]].ravel() if n else cp.empty(0, dtype=cp.int8)
-        if n in (1,2):
-            data = _placeholder(data,gr[gpu_idx[name]].ravel(),n,q)
+        idx = gpu_idx[name]
+        if GPU and n in (1, 2):
+            data = _gather_short(source, gold, idx, group, q, n, size=idx.size * group)
+        else:
+            data = source[idx].ravel() if n else cp.empty(0, dtype=cp.int8)
+            if n in (1, 2):
+                data = _placeholder(data,gr[idx].ravel(),n,q)
         stages[name+'_llr'] = cp.ascontiguousarray(data)
         if n:
-            bits,valid,metric = decode_short(data,n,q)
+            blocks.append((data, n))
+
+    # 只对有载荷的字段译码，按原顺序取回结果。多块共用一次主机同步。
+    decoded = iter(decode_blocks(blocks, q))
+    for name in names:
+        if meta['payload_bits'][name]:
+            bits, valid, metric = next(decoded)
             statuses[name] = 'valid' if valid else 'invalid'
             meta[name+'_metric'] = metric
         else:
             bits = cp.empty(0,dtype=cp.uint8)
             statuses[name] = 'unknown'
         outputs.append(cp.ascontiguousarray(bits))
-    ulsch = cp.ascontiguousarray(punctured[gpu_idx['ulsch']].ravel()) if cfg['tbs_bits'] else cp.empty(0,dtype=cp.int8)
+    if not cfg['tbs_bits']:
+        ulsch = cp.empty(0, dtype=cp.int8)
+    elif identity:
+        ulsch = llr.copy()
+    else:
+        ulsch = cp.ascontiguousarray(punctured[gpu_idx['ulsch']].ravel())
     stages['ulsch_llr'] = ulsch
     meta['status'] = statuses
     meta['device'] = int(llr.device.id) if GPU else None

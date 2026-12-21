@@ -33,13 +33,13 @@ def _data_plan(cfg):
     width = cfg.grid_n_rb * 12
     k0 = (cfg.bwp_start_rb + cfg.rb_start) * 12
     kend = k0 + cfg.rb_count * 12
-    symbol = cp.arange(14)[:, None]
-    carrier = cp.arange(width)[None, :]
-    in_rb = (carrier >= k0) & (carrier < kend)
-    allocation = in_rb & (symbol >= cfg.start_symbol) & (symbol < cfg.start_symbol + cfg.nof_symbols)
-    is_dmrs = cp.zeros((14, 1), cp.bool_)
-    is_dmrs[cp.asarray(cfg.dmrs_symbols, dtype=cp.int32), 0] = True
-    dmrs_reserved = in_rb & is_dmrs & ((cfg.cdm_groups_without_data == 2) | ((carrier & 1) == 0))
+    # 连续 PRB 的起点一定为偶数，直接切片填充，避免上传符号索引和广播临时数组。
+    allocation = cp.zeros((14, width), cp.bool_)
+    allocation[cfg.start_symbol:cfg.start_symbol + cfg.nof_symbols, k0:kend] = True
+    dmrs_reserved = cp.zeros_like(allocation)
+    stride = 1 if cfg.cdm_groups_without_data == 2 else 2
+    for symbol in cfg.dmrs_symbols:
+        dmrs_reserved[symbol, k0:kend:stride] = True
     reserved = cp.zeros((14, width), cp.bool_)
     for pattern in cfg.reserved:
         for l in pattern.symbols:
@@ -47,7 +47,9 @@ def _data_plan(cfg):
                 reserved[l, 12*pattern.rb_begin+re:12*pattern.rb_end:12*pattern.rb_stride] = True
     data = cp.zeros_like(reserved)
     data[plan.data_l, plan.data_k] = True
-    return plan.data_l, plan.data_k, dict(allocation=allocation, reserved=reserved & allocation,
+    if cfg.reserved:
+        reserved &= allocation
+    return plan.data_l, plan.data_k, dict(allocation=allocation, reserved=reserved,
                                          dmrs_reserved=dmrs_reserved, data=data)
 
 

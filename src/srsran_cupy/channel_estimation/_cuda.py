@@ -3,7 +3,8 @@ import math
 from ..common.backend import xp
 
 _SRC = r'''
-#include <math_constants.h>
+#define CUDART_INF_F __int_as_float(0x7f800000)
+#define CUDART_PI_F 3.14159265358979323846f
 
 __device__ inline float to_bf16(float v) {
     if (!isfinite(v)) return v;

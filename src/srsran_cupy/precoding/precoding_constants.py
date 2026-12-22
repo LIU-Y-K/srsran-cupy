@@ -12,7 +12,7 @@ Reference C++ sources (srsRAN_Project release_25_10, AGPL-3.0-or-later):
 
 from typing import Any
 
-from srsran_cupy.common.backend import xp
+from srsran_cupy.common.backend import GPU, xp
 
 # 3GPP TS 38.211 / TS 38.331 & srsRAN resource_block.h / phy/constants.h
 MAX_NOF_PRBS = 275
@@ -44,6 +44,11 @@ def float32_to_bf16(values: Any) -> Any:
     f32 = xp.ascontiguousarray(values, dtype=xp.float32)
     if f32.size == 0:
         return f32.copy()
+
+    if GPU:
+        from ._gpu_kernels import float32_to_bf16_fused_gpu
+
+        return float32_to_bf16_fused_gpu(f32)
 
     u32 = f32.view(xp.uint32)
     is_nonfinite = (u32 & xp.uint32(0x7F800000)) == xp.uint32(0x7F800000)

@@ -148,3 +148,37 @@ def test_cbf16_rounding_edge_cases() -> None:
     assert q_np[1] == 1.0 - 1.0j
     assert np.isinf(q_np[3].real)
     assert abs(q_np[2] - complex(3.1415927, 2.7182817)) / abs(complex(3.1415927, 2.7182817)) < 1.0 / 128.0
+
+
+def test_preallocated_output_and_strided_input_parity() -> None:
+    """Verify fused kernel handles non-contiguous inputs, preallocated output, and NaN/Inf bf16."""
+    rng = np.random.default_rng(31415)
+    nof_re = 96
+    x_full = (rng.standard_normal((2, nof_re * 2)) + 1j * rng.standard_normal((2, nof_re * 2))).astype(np.complex64)
+    x_strided_np = x_full[:, ::2]  # non-contiguous view
+    w_np = np.array([[0.5 + 0.25j, -0.5 + 0.5j], [0.25 - 0.5j, 0.5 + 0.25j]], dtype=np.complex64)
+    w_mat = PrecodingWeightMatrix(2, 2, w_np)
+
+    precoder = ChannelPrecoder(default_quantize_cbf16=True)
+    x_dev = xp.asarray(x_full)[:, ::2]
+    out_buf = xp.empty((2, nof_re), dtype=xp.complex64)
+    ret = precoder.apply_precoding(x_dev, w_mat, output=out_buf, quantize_cbf16=True)
+    assert ret is out_buf
+    golden = _golden_cft(x_strided_np, w_np)
+    _assert_srsran_cbf16_match(golden, out_buf)
+
+    # Exact bit-level bf16 parity against NumPy reference across finite, tie-to-even, +/-0, +/-Inf, NaN
+    edge_f32 = np.array([0.0, -0.0, 1.0, -1.0, 1.00390625, 1.01171875, np.inf, -np.inf, np.nan], dtype=np.float32)
+    c64_edge = np.ascontiguousarray(np.stack([edge_f32, edge_f32[::-1]], axis=-1), dtype=np.float32).view(np.complex64).reshape(-1)
+    q_dev = np.asarray(to_host(complex64_to_cbf16(xp.asarray(c64_edge))))
+
+    # Pure NumPy reference matching srsran::to_bf16
+    f_ref = np.ascontiguousarray(c64_edge).view(np.float32)
+    u = f_ref.view(np.uint32)
+    nf = (u & np.uint32(0x7F800000)) == np.uint32(0x7F800000)
+    bias = np.uint32(0x7FFF) + ((u >> np.uint32(16)) & np.uint32(1))
+    rnd = (u + bias) & np.uint32(0xFFFF0000)
+    nf_out = np.where((u & np.uint32(0x007FFFFF)) != np.uint32(0), u, u & np.uint32(0xFFFF0000))
+    ref_u32 = np.where(nf, nf_out, rnd)
+    got_u32 = np.ascontiguousarray(q_dev).view(np.float32).view(np.uint32)
+    assert np.array_equal(got_u32, ref_u32)

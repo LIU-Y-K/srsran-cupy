@@ -96,8 +96,19 @@ class LayerMapper:
                 )
 
         assert layer_len is not None
+        if output_layout not in ("layer_first", "interleaved"):
+            raise ValueError("Unsupported output_layout: {}".format(output_layout))
+
+        if num_codewords == 1:
+            cw_arr = dev_cws[0]
+            if output_layout == "interleaved":
+                return cw_arr.copy()
+            if num_layers == 1:
+                return cw_arr.reshape(1, layer_len).copy()
+            return xp.ascontiguousarray(cw_arr.reshape(layer_len, num_layers).T)
+
         out_dtype = dev_cws[0].dtype
-        if len(dev_cws) == 2 and dev_cws[1].dtype != out_dtype:
+        if dev_cws[1].dtype != out_dtype:
             out_dtype = xp.result_type(dev_cws[0].dtype, dev_cws[1].dtype)
 
         layers_out = xp.empty((num_layers, layer_len), dtype=out_dtype)
@@ -108,15 +119,11 @@ class LayerMapper:
             if n_cw_layers == 1:
                 layers_out[target_layers[0], :] = cw_arr
             else:
-                split = cw_arr.reshape(layer_len, n_cw_layers).T
-                for local_i, abs_layer in enumerate(target_layers):
-                    layers_out[abs_layer, :] = split[local_i, :]
+                layers_out[target_layers[0] : target_layers[-1] + 1, :] = cw_arr.reshape(layer_len, n_cw_layers).T
 
         if output_layout == "layer_first":
             return layers_out
-        if output_layout == "interleaved":
-            return xp.ascontiguousarray(layers_out.T).reshape(-1)
-        raise ValueError("Unsupported output_layout: {}".format(output_layout))
+        return xp.ascontiguousarray(layers_out.T).reshape(-1)
 
     def demap_layers(
         self,
@@ -171,7 +178,7 @@ class LayerMapper:
             if len(target_layers) == 1:
                 codewords.append(xp.ascontiguousarray(stacked[target_layers[0], :]))
             else:
-                sub = stacked[target_layers, :]
+                sub = stacked[target_layers[0] : target_layers[-1] + 1, :]
                 codewords.append(xp.ascontiguousarray(sub.T).reshape(-1))
         return codewords
 
@@ -202,13 +209,16 @@ class LayerMapper:
         return LAYER_MAPPING_TABLE[key]
 
 
+_DEFAULT_MAPPER = LayerMapper()
+
+
 def map_layers(
     codewords: Sequence[Any],
     num_layers: int,
     output_layout: str = "layer_first",
 ) -> Any:
     """Functional public entry point for 3GPP layer mapping."""
-    return LayerMapper().map_layers(codewords, num_layers=num_layers, output_layout=output_layout)
+    return _DEFAULT_MAPPER.map_layers(codewords, num_layers=num_layers, output_layout=output_layout)
 
 
 def demap_layers(
@@ -218,7 +228,7 @@ def demap_layers(
     input_layout: str = "auto",
 ) -> List[Any]:
     """Functional public entry point for 3GPP layer demapping."""
-    return LayerMapper().demap_layers(
+    return _DEFAULT_MAPPER.demap_layers(
         layers,
         num_codewords=num_codewords,
         num_layers=num_layers,

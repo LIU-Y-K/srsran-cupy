@@ -8,6 +8,7 @@ import numpy as np
 from srsran_cupy.common import backend
 from srsran_cupy.common.backend import xp
 
+from ._cache import cache_registry, device_key, execution_context_key
 from .llr_tools import hard_decision
 from .types import ChannelModulationConfig, HardDecisionResult, ModulationScheme
 
@@ -351,71 +352,117 @@ def _interval_llr_host(
     return np.where(skip, np.float32(0.0), out)
 
 
+def _build_qam64_host_params() -> Qam64DemodParams:
+    c64 = np.float32(1.0 / math.sqrt(42.0))
+    inv21 = np.float32(1.0 / 21.0)
+    return Qam64DemodParams(
+        slope_01=np.array([16, 12, 8, 4, 4, 8, 12, 16], dtype=np.float32) * c64,
+        intercept_01=np.array([24, 12, 4, 0, 0, -4, -12, -24], dtype=np.float32) * inv21,
+        slope_23=np.array([8, 4, 4, 8, -8, -4, -4, -8], dtype=np.float32) * c64,
+        intercept_23=np.array([20, 8, 8, 12, 12, 8, 8, 20], dtype=np.float32) * inv21,
+        slope_45=np.array([4, -4, 4, -4], dtype=np.float32) * c64,
+        intercept_45=np.array([12, -4, -4, 12], dtype=np.float32) * inv21,
+    )
+
+
+def _build_qam256_host_params() -> Qam256DemodParams:
+    c256 = np.float32(1.0 / math.sqrt(170.0))
+    inv85 = np.float32(1.0 / 85.0)
+    return Qam256DemodParams(
+        slope_01=np.array([32, 28, 24, 20, 16, 12, 8, 4, 4, 8, 12, 16, 20, 24, 28, 32], dtype=np.float32) * c256,
+        intercept_01=np.array(
+            [112, 84, 60, 40, 24, 12, 4, 0, 0, -4, -12, -24, -40, -60, -84, -112], dtype=np.float32
+        )
+        * inv85,
+        slope_23=np.array([16, 12, 8, 4, 4, 8, 12, 16, -16, -12, -8, -4, -4, -8, -12, -16], dtype=np.float32)
+        * c256,
+        intercept_23=np.array([88, 60, 36, 16, 16, 28, 36, 40, 40, 36, 28, 16, 16, 36, 60, 88], dtype=np.float32)
+        * inv85,
+        slope_45=np.array([8, 4, 4, 8, -8, -4, -4, -8, 8, 4, 4, 8, -8, -4, -4, -8], dtype=np.float32) * c256,
+        intercept_45=np.array(
+            [52, 24, 24, 44, -20, -8, -8, -12, -12, -8, -8, -20, 44, 24, 24, 52], dtype=np.float32
+        )
+        * inv85,
+        slope_67=np.array([4, -4, 4, -4, 4, -4, 4, -4], dtype=np.float32) * c256,
+        intercept_67=np.array([28, -20, 12, -4, -4, 12, -20, 28], dtype=np.float32) * inv85,
+    )
+
+
+def _get_host_demod_params() -> tuple[Qam64DemodParams, Qam256DemodParams]:
+    return cache_registry.host_tables.get_or_create(
+        ("demod_host_params",),
+        lambda: (_build_qam64_host_params(), _build_qam256_host_params()),
+    )
+
+
+def _get_device_demod_params(
+    qam64_host: Qam64DemodParams,
+    qam256_host: Qam256DemodParams,
+) -> tuple[Qam64DemodParams, Qam256DemodParams]:
+    ctx_key = execution_context_key()
+    return cache_registry.device_tables.get_or_create(
+        (ctx_key, "demod_device_params"),
+        lambda: (
+            Qam64DemodParams(*[xp.ascontiguousarray(xp.asarray(a)) for a in _param_tuple(qam64_host)]),
+            Qam256DemodParams(*[xp.ascontiguousarray(xp.asarray(a)) for a in _param_tuple(qam256_host)]),
+        ),
+    )
+
+
+def _get_demod_gpu_kernels(spec: DemodulationKernelSpec) -> dict:
+    dev_key = device_key()
+
+    def _compile() -> dict:
+        import cupy
+
+        module = cupy.RawModule(code=spec.source)
+        return {
+            name: module.get_function(f"demod_{name}_kernel")
+            for name in ("bpsk", "pi_2_bpsk", "qpsk", "qam16", "qam64", "qam256")
+        }
+
+    return cache_registry.kernels.get_or_create((dev_key, "demod_kernels"), _compile)
+
+
+def _as_contiguous_1d(arr, dtype):
+    if isinstance(arr, xp.ndarray) and arr.dtype == dtype and arr.ndim == 1 and arr.flags.c_contiguous:
+        return arr
+    return xp.ascontiguousarray(xp.asarray(arr, dtype=dtype).ravel(), dtype=dtype)
+
+
 class DemodulationMapper:
     def __init__(self, config: ChannelModulationConfig | None = None) -> None:
         self._config = config if config is not None else ChannelModulationConfig()
         self._llr_spec = self._config.llr
         self._kernel_spec = DemodulationKernelSpec()
-        self._qam64_host = self._build_qam64_params()
-        self._qam256_host = self._build_qam256_params()
+        self._qam64_host, self._qam256_host = _get_host_demod_params()
+        self._valid_schemes = frozenset(ModulationScheme)
         self._kernels = None
         if backend.GPU:
-            self._qam64_params = Qam64DemodParams(*[xp.asarray(a) for a in _param_tuple(self._qam64_host)])
-            self._qam256_params = Qam256DemodParams(*[xp.asarray(a) for a in _param_tuple(self._qam256_host)])
+            self._qam64_params, self._qam256_params = _get_device_demod_params(
+                self._qam64_host,
+                self._qam256_host,
+            )
 
     def _gpu_kernels(self) -> dict:
         if self._kernels is None:
-            import cupy
-
-            module = cupy.RawModule(code=self._kernel_spec.source)
-            self._kernels = {
-                name: module.get_function(f"demod_{name}_kernel")
-                for name in ("bpsk", "pi_2_bpsk", "qpsk", "qam16", "qam64", "qam256")
-            }
+            self._kernels = _get_demod_gpu_kernels(self._kernel_spec)
         return self._kernels
 
     def _build_qam64_params(self) -> Qam64DemodParams:
-        c64 = np.float32(1.0 / math.sqrt(42.0))
-        inv21 = np.float32(1.0 / 21.0)
-        return Qam64DemodParams(
-            slope_01=np.array([16, 12, 8, 4, 4, 8, 12, 16], dtype=np.float32) * c64,
-            intercept_01=np.array([24, 12, 4, 0, 0, -4, -12, -24], dtype=np.float32) * inv21,
-            slope_23=np.array([8, 4, 4, 8, -8, -4, -4, -8], dtype=np.float32) * c64,
-            intercept_23=np.array([20, 8, 8, 12, 12, 8, 8, 20], dtype=np.float32) * inv21,
-            slope_45=np.array([4, -4, 4, -4], dtype=np.float32) * c64,
-            intercept_45=np.array([12, -4, -4, 12], dtype=np.float32) * inv21,
-        )
+        return _build_qam64_host_params()
 
     def _build_qam256_params(self) -> Qam256DemodParams:
-        c256 = np.float32(1.0 / math.sqrt(170.0))
-        inv85 = np.float32(1.0 / 85.0)
-        return Qam256DemodParams(
-            slope_01=np.array([32, 28, 24, 20, 16, 12, 8, 4, 4, 8, 12, 16, 20, 24, 28, 32], dtype=np.float32) * c256,
-            intercept_01=np.array(
-                [112, 84, 60, 40, 24, 12, 4, 0, 0, -4, -12, -24, -40, -60, -84, -112], dtype=np.float32
-            )
-            * inv85,
-            slope_23=np.array([16, 12, 8, 4, 4, 8, 12, 16, -16, -12, -8, -4, -4, -8, -12, -16], dtype=np.float32)
-            * c256,
-            intercept_23=np.array([88, 60, 36, 16, 16, 28, 36, 40, 40, 36, 28, 16, 16, 36, 60, 88], dtype=np.float32)
-            * inv85,
-            slope_45=np.array([8, 4, 4, 8, -8, -4, -4, -8, 8, 4, 4, 8, -8, -4, -4, -8], dtype=np.float32) * c256,
-            intercept_45=np.array(
-                [52, 24, 24, 44, -20, -8, -8, -12, -12, -8, -8, -20, 44, 24, 24, 52], dtype=np.float32
-            )
-            * inv85,
-            slope_67=np.array([4, -4, 4, -4, 4, -4, 4, -4], dtype=np.float32) * c256,
-            intercept_67=np.array([28, -20, 12, -4, -4, 12, -20, 28], dtype=np.float32) * inv85,
-        )
+        return _build_qam256_host_params()
 
     def demodulate_soft(self, symbols, noise_vars, scheme: ModulationScheme):
-        sym = xp.ascontiguousarray(xp.asarray(symbols, dtype=xp.complex64).ravel())
-        nvar = xp.ascontiguousarray(xp.asarray(noise_vars, dtype=xp.float32).ravel())
+        sym = _as_contiguous_1d(symbols, xp.complex64)
+        nvar = _as_contiguous_1d(noise_vars, xp.float32)
         if int(sym.size) != int(nvar.size):
             raise ValueError(
                 f"Input lengths mismatch: symbols has {int(sym.size)} elements, noise_vars has {int(nvar.size)}."
             )
-        if scheme not in ModulationScheme.__members__.values():
+        if scheme not in self._valid_schemes:
             raise ValueError(f"Unsupported modulation scheme: {scheme}.")
         nof_symbols = int(sym.size)
         if nof_symbols == 0:
@@ -534,3 +581,31 @@ class DemodulationMapper:
     def demodulate_hard(self, symbols, noise_vars, scheme: ModulationScheme, packed: bool = False) -> HardDecisionResult:
         soft_bits = self.demodulate_soft(symbols, noise_vars, scheme)
         return hard_decision(soft_bits, packed=packed)
+
+
+def _default_demodulation_mapper(config: ChannelModulationConfig | None = None) -> DemodulationMapper:
+    resolved = config if config is not None else ChannelModulationConfig()
+    ctx_key = execution_context_key()
+    return cache_registry.instances.get_or_create(
+        (ctx_key, "demodulation_mapper", resolved),
+        lambda: DemodulationMapper(config=resolved),
+    )
+
+
+def demodulate_soft(
+    symbols,
+    noise_vars,
+    scheme: ModulationScheme,
+    config: ChannelModulationConfig | None = None,
+):
+    return _default_demodulation_mapper(config).demodulate_soft(symbols, noise_vars, scheme)
+
+
+def demodulate_hard(
+    symbols,
+    noise_vars,
+    scheme: ModulationScheme,
+    packed: bool = False,
+    config: ChannelModulationConfig | None = None,
+) -> HardDecisionResult:
+    return _default_demodulation_mapper(config).demodulate_hard(symbols, noise_vars, scheme, packed=packed)

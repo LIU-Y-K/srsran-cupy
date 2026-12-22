@@ -8,12 +8,12 @@
 
 | 入口 | 输入 | 输出 |
 |---|---|---|
-| `ModulationMapper.modulate(bits, scheme)` | 逐位 `uint8` 或 `BitBuffer` | `complex64[N]` |
-| `ModulationMapper.modulate_ci8(bits, scheme)` | 同上 | `int8[N, 2]` 与缩放系数 |
-| `DemodulationMapper.demodulate_soft(symbols, noise_vars, scheme)` | `complex64[N]`、`float32[N]` | `int8[N * Qm]` 软比特 |
-| `DemodulationMapper.demodulate_hard(...)` | 同上 | 逐位或打包的硬判决 |
-| `EvmCalculator.calculate(soft_bits, symbols, scheme)` | 软比特与接收符号 | EVM 浮点数 |
-| `Scrambler`、`Descrambler`、`GoldSequenceGenerator` | 比特、软比特或 `BitBuffer`，`c_init` 与偏移 | 同长度结果 |
+| `ModulationMapper.modulate(bits, scheme)` 与 `modulate(...)` | 逐位 `uint8` 或 `BitBuffer` | `complex64[N]` |
+| `ModulationMapper.modulate_ci8(bits, scheme)` 与 `modulate_ci8(...)` | 同上 | `int8[N, 2]` 与缩放系数 |
+| `DemodulationMapper.demodulate_soft(symbols, noise_vars, scheme)` 与 `demodulate_soft(...)` | `complex64[N]`、`float32[N]` | `int8[N * Qm]` 软比特 |
+| `DemodulationMapper.demodulate_hard(...)` 与 `demodulate_hard(...)` | 同上 | 逐位或打包的硬判决 |
+| `EvmCalculator.calculate(soft_bits, symbols, scheme)` 与 `calculate_evm(...)` | 软比特与接收符号 | EVM 浮点数 |
+| `Scrambler`、`Descrambler`、`GoldSequenceGenerator` 与 `gold_sequence`、`scramble_bits`、`scramble_packed`、`descramble_soft`、`descramble_bits`、`descramble_packed` | 比特、软比特或 `BitBuffer`，`c_init` 与偏移 | 同长度结果 |
 | `bit_pack`、`bit_unpack`、`bits_to_uint`、`uint_to_bits`、`copy_offset`、`BitBuffer` | 逐位或打包字节 | 打包时 MSB 在前 |
 | `quantize_llr`、`hard_decision`、`llr_sum` 等 | `int8` LLR | srsRAN `log_likelihood_ratio` 语义 |
 
@@ -31,11 +31,11 @@
 
 ## 后端实现与内存边界
 
-1. CuPy 端保留软解调 6 个独立 CUDA 核与 Gold 序列 2 的幂跳表并行核，核函数在首次调用时延迟编译，仅在 `backend.GPU` 为真时导入 `cupy`。
+1. CuPy 端将星座调制（`modulate` 与 `modulate_ci8`，含逐位 `uint8` 与打包 `BitBuffer` 入口）、软解调 6 个独立 CUDA 核、Gold 序列 2 的幂跳表并行核以及外部序列异或与符号翻转核均编译为惰性 `cupy.RawModule`，源码采用纯标准 CUDA C，不包含外部头文件与隐式数学宏，仅在 `backend.GPU` 为真时导入 `cupy`。其中调制单核按每符号单线程在寄存器内完成比特打包索引、`pi/2-BPSK` 奇偶相位选择与常量表查表写入，将原先多核派发合并为单次内核发射，非连续输入在入核前统一经 `xp.ascontiguousarray` 归一化。
 2. Gold 核固定为每线程 32 位与 31 位移位寄存器，`GoldSequenceGenerator` 在两端构造时均拒绝 `bits_per_thread != 32`、`register_bits != 31` 以及超出 `[1, 63]` 的 `max_jump_pow2`。
 3. NumPy 端软解调严格按 CUDA 核的 `float32` 运算顺序实现，分段线性乘加保持一次舍入，与 GPU 端逐位一致。NumPy 端 Gold 序列直接调用 4 号公共 `sequences.gold_bits`，与 4 号公共序列在 `c_init` 31 位掩码、`nc_skip = 1600`、任意非负 `offset` 与 MSB 打包位序上逐位对齐。
-4. 遵循 RFC 0001 Q4 内存与生命周期契约，本模块不维护模块级全局 GPU 数组缓存，不保留跨调用可变输出工作区，也不调用 `free_all_blocks()` 清空全局内存池。
-5. 实例级只读常量表体积极小，`ModulationMapper` 持有 6 种调制的 `cf_table` 与 `ci8_table`（合计 3460 B），`DemodulationMapper` 在 GPU 与主机端各持有 QAM64（160 B）与 QAM256（448 B）分段表（单端 608 B），`GoldSequenceGenerator` 在 GPU 端持有跳表（默认 5952 B，最大配置 15624 B），均随实例回收归还内存池，不跨设备直接复用同一实例。
+4. 遵循 RFC 0001 Q4 内存与生命周期契约，本模块不保留跨调用可变输出工作区，也不调用 `free_all_blocks()` 清空全局内存池。只读常量表、已编译内核句柄与模块级便捷入口（`modulate`、`modulate_ci8`、`demodulate_soft`、`demodulate_hard`、`calculate_evm`、`gold_sequence`、`scramble_bits`、`scramble_packed`、`descramble_soft`、`descramble_bits`、`descramble_packed`）的默认无状态实例按 `(device, stream, spec)` 做有界 LRU 复用（CuPy 端区分每线程默认流 `ptds` 线程标识，NumPy 端键为 `("cpu", 0, 0)`，单表容量上限 16 项，溢出时淘汰最旧项），避免重复构造 Gold 跳表与常量表上传，同时防止临时流无限增长。
+5. 只读常量表体积极小，`ModulationMapper` 持有 6 种调制的 `cf_table` 与 `ci8_table`（单槽 3460 B），`DemodulationMapper` 在 GPU 与主机端各持有 QAM64（160 B）与 QAM256（448 B）分段表（单槽 608 B），`GoldSequenceGenerator` 在 GPU 端持有跳表（默认单槽 5952 B，最大配置 15624 B）。即便全部 16 个槽位占满，常驻只读显存占用也低于 0.2 MiB，远低于 Q4 预算上限，且跨设备与跨流严格隔离。
 6. `modulate`、`modulate_ci8`、`demodulate_soft`、`demodulate_hard`、`GoldSequenceGenerator`、`Scrambler`、`Descrambler`、`quantize_llr`、`llr_sum` 与 `BitBuffer.to_packed_aligned()` 每次调用均返回新分配数组或副本，`get_constellation` 也返回副本，输出生命周期独立。共享底层数组或原地改写边界仅限于 `BitBuffer.slice`（共享 `self.data`）、`BitBuffer.from_bytes`（直接包装 1D `uint8` 数组）以及原地写入的 `copy_offset` 与 `BitBuffer.insert`。
 
 ## 扰码与占位符契约边界

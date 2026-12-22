@@ -8,8 +8,8 @@ from .bit_tools import (
     copy_offset,
     uint_to_bits,
 )
-from .demodulation import DemodulationMapper
-from .evm import EvmCalculator
+from .demodulation import DemodulationMapper, demodulate_hard, demodulate_soft
+from .evm import EvmCalculator, calculate_evm
 from .llr_tools import (
     hard_decision,
     llr_clamp,
@@ -20,7 +20,7 @@ from .llr_tools import (
     llr_sum,
     quantize_llr,
 )
-from .modulation import ModulationMapper
+from .modulation import ModulationMapper, modulate, modulate_ci8
 from .reference import (
     descramble_soft_reference,
     gold_sequence_reference,
@@ -37,6 +37,12 @@ from .scrambler import (
     compute_pdsch_c_init,
     compute_pucch_c_init,
     compute_pusch_c_init,
+    descramble_bits,
+    descramble_packed,
+    descramble_soft,
+    gold_sequence,
+    scramble_bits,
+    scramble_packed,
 )
 from .types import (
     ChannelModulationConfig,
@@ -64,6 +70,7 @@ __all__ = [
     "bit_pack",
     "bit_unpack",
     "bits_to_uint",
+    "calculate_evm",
     "compute_pbch_c_init",
     "compute_pbch_offset",
     "compute_pdcch_c_init",
@@ -71,7 +78,13 @@ __all__ = [
     "compute_pucch_c_init",
     "compute_pusch_c_init",
     "copy_offset",
+    "demodulate_hard",
+    "demodulate_soft",
+    "descramble_bits",
+    "descramble_packed",
+    "descramble_soft",
     "descramble_soft_reference",
+    "gold_sequence",
     "gold_sequence_reference",
     "hard_decision",
     "llr_clamp",
@@ -80,8 +93,12 @@ __all__ = [
     "llr_promotion_sum",
     "llr_soft_xor",
     "llr_sum",
+    "modulate",
+    "modulate_ci8",
     "pi_2_bpsk_reference",
     "quantize_llr",
+    "scramble_bits",
+    "scramble_packed",
     "scramble_reference",
     "uint_to_bits",
 ]

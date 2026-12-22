@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from srsran_cupy.common.backend import xp
 
-from .llr_tools import hard_decision
-from .modulation import ModulationMapper
+from ._cache import cache_registry, execution_context_key
+from .modulation import ModulationMapper, _default_modulation_mapper
 from .types import ChannelModulationConfig, ModulationScheme
 
 
@@ -34,8 +34,8 @@ class EvmCalculator:
         if nof_symbols == 0:
             return 0.0
 
-        decision = hard_decision(soft_arr, packed=False)
-        remodulated = self._modulator.modulate(decision.bits, scheme)
+        hard_bits = (soft_arr <= 0).astype(xp.uint8)
+        remodulated = self._modulator.modulate(hard_bits, scheme)
         return self.calculate_against_reference(sym_arr, remodulated)
 
     def calculate_against_reference(
@@ -58,3 +58,21 @@ class EvmCalculator:
         err_power = diff.real * diff.real + diff.imag * diff.imag
         mean_power = xp.mean(err_power, dtype=xp.float64)
         return float(xp.sqrt(mean_power).item())
+
+
+def _default_evm_calculator(config: ChannelModulationConfig | None = None) -> EvmCalculator:
+    resolved = config if config is not None else ChannelModulationConfig()
+    ctx_key = execution_context_key()
+    return cache_registry.instances.get_or_create(
+        (ctx_key, "evm_calculator", resolved),
+        lambda: EvmCalculator(modulator=_default_modulation_mapper(resolved), config=resolved),
+    )
+
+
+def calculate_evm(
+    soft_bits: xp.ndarray,
+    symbols: xp.ndarray,
+    scheme: ModulationScheme,
+    config: ChannelModulationConfig | None = None,
+) -> float:
+    return _default_evm_calculator(config).calculate(soft_bits, symbols, scheme)

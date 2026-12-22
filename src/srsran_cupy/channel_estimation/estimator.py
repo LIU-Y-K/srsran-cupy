@@ -12,7 +12,7 @@ from dataclasses import dataclass
 import math
 from typing import Any, Optional, Sequence, Tuple
 
-from ..common.backend import xp
+from ..common.backend import GPU, xp
 from .equalization import apply_cbf16
 
 # srsRAN port_channel_estimator_average_impl.cpp 升余弦滤波器常数
@@ -56,8 +56,21 @@ class ChannelEstimateResult:
     cfo_normalized: Any
 
 
+_EPOCHS_CACHE = {}
+_COEF_CACHE = {}
+_PK_CACHE = {}
+
+
+def _dev_id() -> int:
+    return int(xp.cuda.runtime.getDevice()) if GPU else -1
+
+
 def _symbol_epochs(numerology: int, nof_slot_symbols: int = 14) -> Any:
-    """计算 TS 38.211 normal CP 各 OFDM 符号中心时刻（以有效符号时长归一化）。"""
+    """计算 TS 38.211 normal CP 各 OFDM 符号中心时刻（按设备缓存，避免重复上传）。"""
+    key = (_dev_id(), numerology, nof_slot_symbols)
+    cached = _EPOCHS_CACHE.get(key)
+    if cached is not None:
+        return cached
     normal = 144.0 / 2048.0
     long_extra = (16.0 * (1 << numerology)) / 2048.0
     epochs = []
@@ -67,7 +80,32 @@ def _symbol_epochs(numerology: int, nof_slot_symbols: int = 14) -> Any:
         current += normal + (long_extra if l % period == 0 else 0.0)
         epochs.append(current)
         current += 1.0
-    return xp.asarray(epochs, dtype=xp.float32)
+    arr = xp.asarray(epochs, dtype=xp.float32)
+    _EPOCHS_CACHE[key] = arr
+    return arr
+
+
+def _rc_coefs(half: int) -> Any:
+    """按设备缓存归一化升余弦平滑系数。"""
+    key = (_dev_id(), half)
+    cached = _COEF_CACHE.get(key)
+    if cached is not None:
+        return cached
+    coefs = xp.asarray(_RC_TAPS[15 - half * 2 : 15 + half * 2 + 1 : 2], dtype=xp.float32)
+    coefs = coefs / xp.sum(coefs)
+    _COEF_CACHE[key] = coefs
+    return coefs
+
+
+def _pilot_subcarriers(k0: int, width: int) -> Any:
+    """按设备缓存 Type 1 DMRS 偶子载波索引。"""
+    key = (_dev_id(), k0, width)
+    cached = _PK_CACHE.get(key)
+    if cached is not None:
+        return cached
+    pk = xp.arange(k0, k0 + width * 2, 2, dtype=xp.int32)
+    _PK_CACHE[key] = pk
+    return pk
 
 
 def _virtual_edge(edge: Any, at_start: bool) -> Any:
@@ -103,16 +141,18 @@ def _smooth_frequency(ls: Any, rb_count: int) -> Any:
     half = (min(rb_count, 3) * 10 + 1) // 2 // 2
     if half == 0 or width <= 2:
         return ls
-    coefs = xp.asarray(_RC_TAPS[15 - half * 2 : 15 + half * 2 + 1 : 2], dtype=xp.float32)
-    coefs = coefs / xp.sum(coefs)
-
+    coefs = _rc_coefs(half)
     nvirtual = 6 if rb_count == 1 else min(12, half)
     nvirtual = min(nvirtual, width)
+    if GPU:
+        from . import _cuda
+        return _cuda.smooth_frequency_gpu(ls, coefs, nvirtual)
+
     enlarged = xp.concatenate(
         (_virtual_edge(ls[..., :nvirtual], True), ls, _virtual_edge(ls[..., -nvirtual:], False)),
         axis=-1,
     )
-    # 沿最后维度做逐行 1D 卷积，保证 NumPy / CuPy 结果一致
+    # 沿最后维度做逐行 1D 卷积，保证 NumPy 结果一致
     flat = enlarged.reshape(-1, enlarged.shape[-1])
     rows = [xp.convolve(flat[i], coefs, mode="same")[nvirtual : nvirtual + width] for i in range(flat.shape[0])]
     return xp.stack(rows, axis=0).reshape(ls.shape).astype(xp.complex64)
@@ -155,7 +195,7 @@ def estimate_channel(
 
     k0 = 12 * (cfg.bwp_start_rb + cfg.rb_start)
     if dmrs_subcarriers is None:
-        pk = xp.arange(k0, k0 + width * 2, 2, dtype=xp.int32)
+        pk = _pilot_subcarriers(k0, width)
     else:
         pk = xp.asarray(dmrs_subcarriers, dtype=xp.int32)
     pl = xp.asarray(cfg.dmrs_symbols, dtype=xp.int32)
@@ -205,23 +245,28 @@ def estimate_channel(
         xp.float32(cfg.noise_floor),
     ).astype(xp.float32)
 
-    # 5. 频域线性插值（由导频梳齿扩展至完整分配 RB 子载波 [Rx, L, width*2]）
-    freq = xp.empty((nof_rx_ports, nof_layers, width * 2), dtype=xp.complex64)
-    freq[:, :, ::2] = filtered
-    freq[:, :, 1:-1:2] = filtered[:, :, :-1] + (filtered[:, :, 1:] - filtered[:, :, :-1]) * xp.float32(0.5)
-    freq[:, :, -1] = filtered[:, :, -1]
-
-    base = apply_cbf16(freq) if cfg.enable_cbf16 else freq
-
-    # 6. 时域 CFO 相位旋转扩展到 slot 全部分配符号 [Rx, L, S, K]
-    h_full = xp.zeros((nof_rx_ports, nof_layers, n_sym, n_sc), dtype=xp.complex64)
+    # 5-6. 频域线性插值、cbf16 对齐与时域 CFO 相位旋转扩展到 [Rx, L, S, K]
     l0, l1 = cfg.start_symbol, cfg.start_symbol + cfg.nof_symbols
-    time_rot = xp.exp(
-        xp.complex64(2j * math.pi) * epochs[None, None, l0:l1] * cfo[:, :, None]
-    ).astype(xp.complex64)  # [Rx, L, S_alloc]
+    if GPU:
+        from . import _cuda
+        h_full = _cuda.interp_and_expand_gpu(
+            filtered, epochs, cfo, n_sym, n_sc, l0, l1 - l0, k0, cfg.enable_cbf16
+        )
+    else:
+        freq = xp.empty((nof_rx_ports, nof_layers, width * 2), dtype=xp.complex64)
+        freq[:, :, ::2] = filtered
+        freq[:, :, 1:-1:2] = filtered[:, :, :-1] + (filtered[:, :, 1:] - filtered[:, :, :-1]) * xp.float32(0.5)
+        freq[:, :, -1] = filtered[:, :, -1]
 
-    h_alloc = time_rot[:, :, :, None] * base[:, :, None, :]
-    h_full[:, :, l0:l1, k0 : k0 + width * 2] = apply_cbf16(h_alloc) if cfg.enable_cbf16 else h_alloc
+        base = apply_cbf16(freq) if cfg.enable_cbf16 else freq
+
+        h_full = xp.zeros((nof_rx_ports, nof_layers, n_sym, n_sc), dtype=xp.complex64)
+        time_rot = xp.exp(
+            xp.complex64(2j * math.pi) * epochs[None, None, l0:l1] * cfo[:, :, None]
+        ).astype(xp.complex64)  # [Rx, L, S_alloc]
+
+        h_alloc = time_rot[:, :, :, None] * base[:, :, None, :]
+        h_full[:, :, l0:l1, k0 : k0 + width * 2] = apply_cbf16(h_alloc) if cfg.enable_cbf16 else h_alloc
 
     return ChannelEstimateResult(
         channel_estimates=h_full,

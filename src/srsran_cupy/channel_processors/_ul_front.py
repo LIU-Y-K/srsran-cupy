@@ -19,6 +19,11 @@ from ._ul_front_fast import estimate_ports, soft_demodulate_fast
 _QM = {'QPSK': 2, '16QAM': 4, '64QAM': 6, '256QAM': 8}
 
 if GPU:
+    # SINR 与各端口噪声都是诊断标量，按原精度计算后一起读回。
+    _radio_stats = cp.ElementwiseKernel(
+        'raw T sinr, raw float32 noise', 'float64 out',
+        'out = i == 0 ? (double)sinr[0] : (double)noise[i - 1];',
+        'group9_radio_stats')
     _pilot_energy = cp.ReductionKernel(
         'complex64 x', 'int32 present', 'abs(x) > 0.0f',
         'a | b', 'present = a', '0', 'group9_pilot_energy')
@@ -162,7 +167,12 @@ def receive(grid, cfg, *, allow_empty=False, audit=True):
         observed = variance if count == variance.size else variance[finite]
     if not count:
         raise ValueError('PUSCH channel estimate has no usable data RE')
-    sinr = float(-10 * cp.log10(cp.mean(observed)))
+    sinr = -10 * cp.log10(cp.mean(observed))
+    if GPU:
+        sinr, *port_noise = to_host(_radio_stats(
+            sinr, noise, size=noise.size + 1)).tolist()
+    else:
+        sinr, port_noise = float(sinr), noise.tolist()
     stages.update(rx_channel_data=channel, rx_noise_variance=noise, rx_data_re=data,
                   rx_equalized_frequency=before_idft, rx_equalized_symbols=equalized,
                   rx_equalized_noise_variance=variance, rx_llr_float=llr_float,
@@ -170,7 +180,7 @@ def receive(grid, cfg, *, allow_empty=False, audit=True):
     diagnostics = dict(sinr_db=sinr, sinr_valid_re_count=count,
                        erased_data_re_count=int(dl.size - count), G=int(descrambled.size),
                        nof_data_re=int(dl.size), nof_rx_ports=len(ports),
-                       noise_variance_per_port=to_host(noise).tolist(),
+                       noise_variance_per_port=port_noise,
                        transform_precoding=bool(cfg['transform_precoding']),
                        dc_position=cfg['dc_position'], dc_policy='zero channel; preserve RE and G',
                        channel_estimator='DMRS LS/CFO average, raised-cosine virtual pilots, linear frequency interpolation',

@@ -9,6 +9,18 @@ from threading import local
 
 from ..common.backend import xp as cp, GPU, to_host
 if GPU:
+    # 功率只按导频算一次，各接收端口广播使用。两次平方各自舍入，
+    # 避免融合乘加改变 LS 的分母。复数除法沿用 CuPy 的运算符。
+    _pilot_terms = cp.ElementwiseKernel(
+        'complex64 p', 'float32 energy, complex64 conjugate',
+        'energy = __fmul_rn(p.real(), p.real()) + __fmul_rn(p.imag(), p.imag());'
+        'conjugate = conj(p);', 'group9_pilot_terms')
+    _pilot_residual = cp.ElementwiseKernel(
+        'complex64 y, complex64 predicted', 'complex64 residual, float32 power',
+        '''
+        residual = y - predicted;
+        power = powf(abs(residual), 2.0f);
+        ''', 'group9_pilot_residual')
     _power = cp.ElementwiseKernel(
         'complex64 x', 'float32 power', 'power = powf(abs(x), 2.0f);', 'group9_audit_power')
     _noise_stats = cp.ElementwiseKernel(
@@ -147,8 +159,12 @@ def _audit_arrays(received, cfg, pilots, constants, plan=None, *, geometry=None,
     # 按端口连续存放，保持 NumPy 在导频轴上的归约顺序。
     received = cp.ascontiguousarray(received).reshape(len(ports), count, width)
     reference = pilots.reshape(count, width)
-    pilot_energy = reference.real * reference.real + reference.imag * reference.imag
-    products = received * cp.conj(reference) / pilot_energy
+    if GPU:
+        pilot_energy, conjugate = _pilot_terms(reference)
+        products = received * conjugate / pilot_energy
+    else:
+        pilot_energy = reference.real * reference.real + reference.imag * reference.imag
+        products = received * cp.conj(reference) / pilot_energy
     if count > 1:
         phase = cp.angle(cp.sum(products[:, 1] * cp.conj(products[:, 0]), axis=-1))
         cfo = (phase / (cp.float32(2 * math.pi) * (dmrs_epochs[1] - dmrs_epochs[0]))).astype(cp.float32)
@@ -179,14 +195,15 @@ def _audit_arrays(received, cfg, pilots, constants, plan=None, *, geometry=None,
         filtered = cp.stack([cp.convolve(edge, coefs, 'same')[nvirtual:nvirtual + width]
                              for edge in enlarged]).astype(cp.complex64)
     predicted = filtered[:, None, :] * reference * cp.conj(rotations[:, :, None])
-    residual = received - predicted
     if GPU:
+        residual, residual_power = _pilot_residual(received, predicted)
         # 只融合逐点计算，求和与求均值保留 CuPy 的归约顺序。
         raw_noise, upstream_noise, rsrp = _noise_stats(
-            cp.sum(_power(residual), axis=(1, 2)), cp.float32(count * width - 1),
+            cp.sum(residual_power, axis=(1, 2)), cp.float32(count * width - 1),
             cp.mean(_power(filtered), axis=-1), cp.mean(pilot_energy))
         frequency = _interpolate(filtered, width, size=filtered.size * 2).reshape(len(ports), -1)
     else:
+        residual = received - predicted
         raw_noise = (cp.sum(cp.abs(residual) ** 2, axis=(1, 2)) / cp.float32(count * width - 1)).astype(cp.float32)
         rsrp = (cp.mean(cp.abs(filtered) ** 2, axis=-1) * cp.mean(pilot_energy)).astype(cp.float32)
         upstream_noise = cp.maximum(raw_noise, rsrp * cp.float32(1e-10))

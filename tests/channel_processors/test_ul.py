@@ -97,6 +97,14 @@ class TestUlPrimitives(unittest.TestCase):
                 self.assertEqual(to_host(expected).tobytes(), to_host(actual).tobytes())
                 self.assertFalse(bool(xp.all(h == first[prefix + 'dmrs_filtered'])))
 
+            varied = xp.asarray(np.random.default_rng(size).normal(size=(size, 2))
+                                .astype(np.float32).view(np.complex64).ravel())
+            energy = varied.real * varied.real + varied.imag * varied.imag
+            extra = {}
+            _audit_ports(received, cfg, varied, extra)
+            self.assertEqual(to_host(energy).tobytes(),
+                             to_host(extra['rx_port0_dmrs_pilot_energy']).tobytes())
+
     def test_virtual_edges_phase_fold_and_strides(self):
         from srsran_cupy.channel_processors._ul_front_fast import _virtual_edges
 
@@ -196,6 +204,12 @@ class TestUlPrimitives(unittest.TestCase):
                     expected[g[:, 0] != g[:, 1], 1] *= -1
                 expected[:, 2:] *= np.where(g[:, 2:], -1, 1).astype(np.int8)
                 np.testing.assert_array_equal(to_host(stages['harq_llr']), expected.ravel())
+                if GPU:
+                    # 改写上一轮的坐标，不应污染同配置的下一次解复用。
+                    stages['harq_re'].fill(-1)
+                    again = demux_decode(xp.asarray(llr), xp.asarray(gold), case)[-2]
+                    np.testing.assert_array_equal(to_host(again['harq_re']), idx)
+                    np.testing.assert_array_equal(to_host(again['harq_llr']), expected.ravel())
 
     def test_float32_power_gate(self):
         from srsran_cupy.channel_processors._public_estimation import _mask_channel
@@ -411,6 +425,13 @@ class TestUlOfficial(unittest.TestCase):
                 self.assertEqual(result.stages['data_llr'].dtype, xp.int8)
                 self.assertEqual(result.diagnostics['coding']['tb_crc_ok'], result.tb_crc_ok)
                 self.assertEqual(result.diagnostics['front']['payload_backend'], 'CuPy CUDA' if GPU else 'NumPy CPU')
+                front = result.diagnostics['front']
+                variance = result.stages['front_rx_equalized_noise_variance']
+                usable = variance[xp.isfinite(variance)]
+                self.assertEqual(front['sinr_valid_re_count'], usable.size)
+                self.assertEqual(front['sinr_db'], float(-10 * xp.log10(xp.mean(usable))))
+                self.assertEqual(front['noise_variance_per_port'],
+                                 to_host(result.stages['front_rx_noise_variance']).tolist())
 
     def test_optional_estimator_audit(self):
         from unittest.mock import patch

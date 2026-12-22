@@ -214,16 +214,191 @@ extern "C" __global__ void ldpc_decode_batch(
     }
 }
 """
+
+_ENCODE_SOURCE = r"""
+extern "C" __global__ void ldpc_encode(
+    const unsigned char* input_bits,
+    const short* matrix,
+    unsigned char* encoded,
+    int* invalid_flag,
+    int base_graph,
+    int lifting_index,
+    int info_nodes,
+    int check_nodes,
+    int full_nodes,
+    int lifting_size)
+{
+    __shared__ unsigned char codeblock[68 * 384];
+    __shared__ unsigned char auxiliary[4 * 384];
+    __shared__ int invalid;
+
+    const int lane = threadIdx.x;
+    const int z = lifting_size;
+    if (lane == 0) invalid = 0;
+    __syncthreads();
+
+    for (int index = lane; index < full_nodes * z; index += z) {
+        codeblock[index] = 0;
+    }
+    for (int node = 0; node < info_nodes; ++node) {
+        const unsigned int value = input_bits[node * z + lane];
+        if (value != 0 && value != 1 && value != 254) {
+            atomicExch(&invalid, 1);
+        }
+        codeblock[node * z + lane] = value == 254 ? 0 : (unsigned char)value;
+    }
+    __syncthreads();
+
+    unsigned char accumulator0 = 0;
+    unsigned char accumulator1 = 0;
+    unsigned char accumulator2 = 0;
+    unsigned char accumulator3 = 0;
+    for (int node = 0; node < info_nodes; ++node) {
+        const int shift0 = (int)matrix[node];
+        const int shift1 = (int)matrix[full_nodes + node];
+        const int shift2 = (int)matrix[2 * full_nodes + node];
+        const int shift3 = (int)matrix[3 * full_nodes + node];
+        if (shift0 >= 0) {
+            int rotated = lane + shift0;
+            if (rotated >= z) rotated -= z;
+            accumulator0 ^= codeblock[node * z + rotated];
+        }
+        if (shift1 >= 0) {
+            int rotated = lane + shift1;
+            if (rotated >= z) rotated -= z;
+            accumulator1 ^= codeblock[node * z + rotated];
+        }
+        if (shift2 >= 0) {
+            int rotated = lane + shift2;
+            if (rotated >= z) rotated -= z;
+            accumulator2 ^= codeblock[node * z + rotated];
+        }
+        if (shift3 >= 0) {
+            int rotated = lane + shift3;
+            if (rotated >= z) rotated -= z;
+            accumulator3 ^= codeblock[node * z + rotated];
+        }
+    }
+    auxiliary[lane] = accumulator0;
+    auxiliary[z + lane] = accumulator1;
+    auxiliary[2 * z + lane] = accumulator2;
+    auxiliary[3 * z + lane] = accumulator3;
+    __syncthreads();
+
+    const unsigned char aux0 = auxiliary[lane];
+    const unsigned char aux1 = auxiliary[z + lane];
+    const unsigned char aux2 = auxiliary[2 * z + lane];
+    const unsigned char aux3 = auxiliary[3 * z + lane];
+    const int next = lane + 1 == z ? 0 : lane + 1;
+    unsigned char parity0;
+    unsigned char parity1;
+    unsigned char parity2;
+    unsigned char parity3;
+
+    if (base_graph == 1) {
+        if (lifting_index == 6) {
+            int source = lane - 105;
+            source %= z;
+            if (source < 0) source += z;
+            parity0 = auxiliary[source]
+                ^ auxiliary[z + source]
+                ^ auxiliary[2 * z + source]
+                ^ auxiliary[3 * z + source];
+            parity1 = aux0 ^ parity0;
+            parity3 = aux3 ^ parity0;
+            parity2 = aux2 ^ parity3;
+        } else {
+            parity0 = aux0 ^ aux1 ^ aux2 ^ aux3;
+            const unsigned char shifted = auxiliary[next]
+                ^ auxiliary[z + next]
+                ^ auxiliary[2 * z + next]
+                ^ auxiliary[3 * z + next];
+            parity1 = aux0 ^ shifted;
+            parity3 = aux3 ^ shifted;
+            parity2 = aux2 ^ parity3;
+        }
+    } else {
+        if (lifting_index == 3 || lifting_index == 7) {
+            parity0 = aux0 ^ aux1 ^ aux2 ^ aux3;
+            const unsigned char shifted =
+                (auxiliary[next] ^ auxiliary[z + next]
+                 ^ auxiliary[2 * z + next] ^ auxiliary[3 * z + next]);
+            parity1 = aux0 ^ shifted;
+            parity2 = aux1 ^ parity1;
+            parity3 = aux3 ^ shifted;
+        } else {
+            int source = lane == 0 ? z - 1 : lane - 1;
+            parity0 = auxiliary[source]
+                ^ auxiliary[z + source]
+                ^ auxiliary[2 * z + source]
+                ^ auxiliary[3 * z + source];
+            parity1 = aux0 ^ parity0;
+            parity2 = aux1 ^ parity1;
+            parity3 = aux3 ^ parity0;
+        }
+    }
+
+    const int parity_base = info_nodes * z;
+    codeblock[parity_base + lane] = parity0;
+    codeblock[parity_base + z + lane] = parity1;
+    codeblock[parity_base + 2 * z + lane] = parity2;
+    codeblock[parity_base + 3 * z + lane] = parity3;
+    __syncthreads();
+
+    for (int row = 4; row < check_nodes; ++row) {
+        unsigned char parity = 0;
+        const int row_offset = row * full_nodes;
+        for (int node = 0; node < info_nodes + 4; ++node) {
+            const int shift = (int)matrix[row_offset + node];
+            if (shift >= 0) {
+                int rotated = lane + shift;
+                if (rotated >= z) rotated -= z;
+                parity ^= codeblock[node * z + rotated];
+            }
+        }
+        codeblock[(info_nodes + row) * z + lane] = parity;
+    }
+
+    for (int node = 2; node < full_nodes; ++node) {
+        encoded[(node - 2) * z + lane] = codeblock[node * z + lane];
+    }
+    if (lane == 0) invalid_flag[0] = invalid;
+}
+"""
+
+_GATHER_SOURCE = r"""
+extern "C" __global__ void ldpc_gather_bits(
+    const unsigned char* source,
+    const int* indices,
+    unsigned char* output,
+    int* invalid_flag,
+    int source_length,
+    int output_length)
+{
+    __shared__ int invalid;
+    const int lane = threadIdx.x;
+    if (lane == 0) invalid = 0;
+    __syncthreads();
+
+    for (int index = lane; index < source_length; index += blockDim.x) {
+        const unsigned int value = source[index];
+        if (value != 0 && value != 1 && value != 254) {
+            atomicExch(&invalid, 1);
+        }
+    }
+    for (int index = lane; index < output_length; index += blockDim.x) {
+        output[index] = source[indices[index]];
+    }
+    __syncthreads();
+    if (lane == 0) invalid_flag[0] = invalid;
+}
+"""
+
 @dataclass(frozen=True, slots=True)
 class _CupyGraph:
     matrix: Any
-    row_nodes: tuple[Any, ...]
-    row_shifts: tuple[Any, ...]
     row_nodes_host: tuple[np.ndarray, ...]
     row_shifts_host: tuple[np.ndarray, ...]
-    tail_nodes: Any
-    tail_shifts: Any
-    tail_valid: Any
     decoder_nodes: Any
     decoder_shifts: Any
     decoder_valid: Any
@@ -288,12 +463,6 @@ def _metadata(
     )
 
 
-def _xor_reduce(values: Any) -> Any:
-    """XOR-reduce a [degree, width] bit array on GPU."""
-
-    return (cp.sum(values.astype(cp.int32), axis=0) & cp.int32(1)).astype(cp.uint8)
-
-
 def _combine_llrs(left: Any, right: Any) -> Any:
     a = cp.asarray(left, dtype=cp.int16)
     b = cp.asarray(right, dtype=cp.int16)
@@ -322,6 +491,12 @@ class _CupyBackend:
         self._harq_buffers: dict[tuple[Any, ...], Any] = {}
         self._decode_kernel = cp.RawKernel(
             _DECODE_SOURCE, "ldpc_decode_batch", options=("-std=c++11",)
+        )
+        self._encode_kernel = cp.RawKernel(
+            _ENCODE_SOURCE, "ldpc_encode", options=("-std=c++11",)
+        )
+        self._gather_kernel = cp.RawKernel(
+            _GATHER_SOURCE, "ldpc_gather_bits", options=("-std=c++11",)
         )
 
     @property
@@ -365,9 +540,7 @@ class _CupyBackend:
             shifted[row, row_nodes_host[row]].astype(np.int16)
             for row in range(shifted.shape[0])
         )
-        parameters = _BG_PARAMETERS[base_graph]
-        k = parameters["K"]
-        m = parameters["M"]
+        m = _BG_PARAMETERS[base_graph]["M"]
 
         def padded(rows: list[np.ndarray], shifts: list[np.ndarray]) -> tuple[np.ndarray, Any, Any]:
             width = max(len(nodes) for nodes in rows)
@@ -381,16 +554,6 @@ class _CupyBackend:
                 valid_out[index, :count] = 1
             return nodes_out, shifts_out, valid_out
 
-        tail_rows: list[np.ndarray] = []
-        tail_shifts_list: list[np.ndarray] = []
-        for row in range(4, m):
-            nodes = row_nodes_host[row]
-            selected = (nodes < k) | ((nodes >= k) & (nodes < k + 4))
-            tail_rows.append(nodes[selected])
-            tail_shifts_list.append(row_shifts_host[row][selected])
-        tail_nodes_host, tail_shifts_host, tail_valid_host = padded(
-            tail_rows, tail_shifts_list
-        )
         decoder_nodes_host, decoder_shifts_host, decoder_valid_host = padded(
             list(row_nodes_host), list(row_shifts_host)
         )
@@ -402,13 +565,8 @@ class _CupyBackend:
         with self._cp.cuda.Device(self._device_id):
             graph = _CupyGraph(
                 matrix=self._cp.asarray(shifted),
-                row_nodes=tuple(self._cp.asarray(nodes) for nodes in row_nodes_host),
-                row_shifts=tuple(self._cp.asarray(shifts) for shifts in row_shifts_host),
                 row_nodes_host=row_nodes_host,
                 row_shifts_host=row_shifts_host,
-                tail_nodes=self._cp.asarray(tail_nodes_host),
-                tail_shifts=self._cp.asarray(tail_shifts_host),
-                tail_valid=self._cp.asarray(tail_valid_host),
                 decoder_nodes=self._cp.asarray(decoder_nodes_host),
                 decoder_shifts=self._cp.asarray(decoder_shifts_host),
                 decoder_valid=self._cp.asarray(decoder_valid_host),
@@ -537,82 +695,41 @@ class _CupyBackend:
 
     def encode(self, codeblock_bits: Any, config: EncoderConfig) -> EncodedCodeBlock:
         cp = self._cp
-        bits = self._device_bits(codeblock_bits, allow_filler=True)
-        bits = cp.where(bits == FILLER_BIT, cp.uint8(0), bits).astype(cp.uint8)
         base_graph = BaseGraph(config.base_graph)
         parameters = _BG_PARAMETERS[base_graph]
         z = config.lifting_size
         k = parameters["K"]
         m = parameters["M"]
         n_full = parameters["N_full"]
+        with cp.cuda.Device(self._device_id):
+            bits = cp.ascontiguousarray(
+                cp.asarray(codeblock_bits, dtype=cp.uint8).reshape(-1)
+            )
         if bits.size != k * z:
+            self._device_bits(codeblock_bits, allow_filler=True)
             raise ContractError(f"encoder input length must be {k * z}, got {bits.size}")
 
         graph = self._graph(base_graph, z)
-        codeblock = cp.zeros(n_full * z, dtype=cp.uint8)
-        codeblock[: bits.size] = bits
-        message_matrix = codeblock[: k * z].reshape(k, z)
-        aux = cp.zeros((4, z), dtype=cp.uint8)
-        offsets = cp.arange(z, dtype=cp.int32)
-
-        for check_node in range(4):
-            nodes = graph.row_nodes[check_node]
-            shifts = graph.row_shifts[check_node]
-            mask = nodes < k
-            connected = nodes[mask]
-            if connected.size:
-                connected_shifts = shifts[mask]
-                rotated = cp.take_along_axis(
-                    message_matrix[connected],
-                    (offsets[None, :] + connected_shifts[:, None]) % z,
-                    axis=1,
-                )
-                aux[check_node] = _xor_reduce(rotated)
-
-        skips = [(k + parity) * z for parity in range(4)]
-        if base_graph is BaseGraph.BG1:
-            if lifting_index()[z] == 6:
-                source = (offsets - 105) % z
-                parity0 = aux[0][source] ^ aux[1][source] ^ aux[2][source] ^ aux[3][source]
-                parity1 = aux[0] ^ parity0
-                parity3 = aux[3] ^ parity0
-                parity2 = aux[2] ^ parity3
-            else:
-                parity0 = aux[0] ^ aux[1] ^ aux[2] ^ aux[3]
-                parity1 = aux[0] ^ cp.roll(parity0, -1)
-                parity3 = aux[3] ^ cp.roll(parity0, -1)
-                parity2 = aux[2] ^ parity3
-        else:
-            if lifting_index()[z] in (3, 7):
-                parity0 = aux[0] ^ aux[1] ^ aux[2] ^ aux[3]
-                parity0_next = cp.roll(parity0, -1)
-                parity1 = aux[0] ^ parity0_next
-                parity2 = aux[1] ^ parity1
-                parity3 = aux[3] ^ parity0_next
-            else:
-                source = (offsets - 1) % z
-                parity0 = aux[0][source] ^ aux[1][source] ^ aux[2][source] ^ aux[3][source]
-                parity1 = aux[0] ^ parity0
-                parity2 = aux[1] ^ parity1
-                parity3 = aux[3] ^ parity0
-        for parity, offset in zip((parity0, parity1, parity2, parity3), skips):
-            codeblock[offset : offset + z] = parity
-
-        parity_matrix = codeblock.reshape(n_full, z)
-        gathered = parity_matrix[graph.tail_nodes]
-        rotated = cp.take_along_axis(
-            gathered,
-            (offsets[None, None, :] + graph.tail_shifts[:, :, None]) % z,
-            axis=2,
+        encoded = cp.empty((n_full - 2) * z, dtype=cp.uint8)
+        invalid_flag = cp.empty(1, dtype=cp.int32)
+        self._encode_kernel(
+            (1,),
+            (z,),
+            (
+                bits,
+                graph.matrix,
+                encoded,
+                invalid_flag,
+                int(base_graph),
+                lifting_index()[z],
+                k,
+                m,
+                n_full,
+                z,
+            ),
         )
-        masked = cp.where(graph.tail_valid[:, :, None] != 0, rotated, cp.uint8(0))
-        accumulator = (
-            cp.sum(masked.astype(cp.int32), axis=1) & cp.int32(1)
-        ).astype(cp.uint8)
-        start = (k + 4) * z
-        codeblock[start : start + accumulator.size] = accumulator.reshape(-1)
-
-        encoded = codeblock[2 * z :]
+        if int(invalid_flag.item()):
+            raise ContractError("bits may only contain 0, 1, or FILLER_BIT")
         metadata = CodeBlockMetadata(
             base_graph=base_graph,
             lifting_size=z,
@@ -624,7 +741,10 @@ class _CupyBackend:
 
     def rate_match(self, encoded_bits: Any, metadata: CodeBlockMetadata) -> RateMatchedCodeBlock:
         cp = self._cp
-        codeblock = self._device_bits(encoded_bits, allow_filler=True)
+        with cp.cuda.Device(self._device_id):
+            codeblock = cp.ascontiguousarray(
+                cp.asarray(encoded_bits, dtype=cp.uint8).reshape(-1)
+            )
         base_graph = BaseGraph(metadata.base_graph)
         parameters = _BG_PARAMETERS[base_graph]
         block_length = int(codeblock.size)
@@ -648,7 +768,7 @@ class _CupyBackend:
         if metadata.rm_length % q_m:
             raise ContractError("rate-matched length must be divisible by Qm")
 
-        selected = cp.empty(metadata.rm_length, dtype=cp.uint8)
+        selected_indices = np.empty(metadata.rm_length, dtype=np.int32)
         output_index = 0
         input_index = shift_k0
         while output_index < metadata.rm_length:
@@ -664,15 +784,35 @@ class _CupyBackend:
                     continue
                 chunk_stop = buffer_length
             count = min(chunk_stop - input_index, metadata.rm_length - output_index)
-            selected[output_index : output_index + count] = codeblock[
-                input_index : input_index + count
-            ]
+            selected_indices[output_index : output_index + count] = np.arange(
+                input_index, input_index + count, dtype=np.int32
+            )
             output_index += count
             input_index = (input_index + count) % buffer_length
         symbols = metadata.rm_length // q_m
-        interleaved = cp.ascontiguousarray(selected.reshape(q_m, symbols).T).reshape(-1)
+        interleaved_indices = np.ascontiguousarray(
+            selected_indices.reshape(q_m, symbols).T.reshape(-1),
+            dtype=np.int32,
+        )
+        device_indices = cp.asarray(interleaved_indices)
+        selected = cp.empty(metadata.rm_length, dtype=cp.uint8)
+        invalid_flag = cp.empty(1, dtype=cp.int32)
+        self._gather_kernel(
+            (1,),
+            (256,),
+            (
+                codeblock,
+                device_indices,
+                selected,
+                invalid_flag,
+                block_length,
+                metadata.rm_length,
+            ),
+        )
+        if int(invalid_flag.item()):
+            raise ContractError("bits may only contain 0, 1, or FILLER_BIT")
         return RateMatchedCodeBlock(
-            bits=interleaved,
+            bits=selected,
             metadata=metadata,
             buffer_start_index=shift_k0,
         )

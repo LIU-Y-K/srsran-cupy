@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 from array import array
 from functools import lru_cache
+from threading import local
 from ..common.backend import xp as cp, GPU, to_host
 from ._ul_uci_short import decode_blocks
 
@@ -150,6 +151,23 @@ def _schedule(symbols, *values):
     return packed.tobytes(), offsets, meta, identity
 
 
+_last_indices = local()
+
+
+def _index_copy(buf):
+    """只保留本线程最近一组固定索引。阶段数组可写，不能暴露模板。"""
+    if not GPU:
+        return cp.frombuffer(buf, dtype=cp.int32)
+    stream = cp.cuda.get_current_stream()
+    entry = getattr(_last_indices, 'entry', None)
+    # _schedule 返回不可变 bytes。命中同一对象便无需再比较整段坐标。
+    if (entry is None or entry[0] is not stream or entry[1] is not buf
+            or entry[2].device.id != cp.cuda.Device().id):
+        entry = (stream, buf, cp.frombuffer(buf, dtype=cp.int32))
+        _last_indices.entry = entry
+    return entry[2].copy()
+
+
 if GPU:
     # 索引按 RE 排列，特殊位置按每个 Qm 比特组重新计数。直接取原码字的 Gold，
     # 不需要先复制两份紧凑的 LLR 和 Gold 再逐列改符号。
@@ -190,7 +208,7 @@ def demux_decode(llr, gold, cfg):
     if llr.size != meta['input_bits']:
         raise ValueError(f"LLR length {llr.size} != allocation {meta['input_bits']}")
     group,q = meta['bits_per_re'],meta['Qm']
-    packed = cp.frombuffer(buf, dtype=cp.int32)
+    packed = _index_copy(buf)
     gpu_idx = {k:packed[sl] for k,sl in offsets.items()}
     rows,gr = llr.reshape(-1,group),gold.reshape(-1,group)
     stages = {k+'_re':v for k,v in gpu_idx.items()}

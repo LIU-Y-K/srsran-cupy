@@ -10,6 +10,7 @@ from pathlib import Path
 import statistics
 import subprocess
 import sys
+from functools import partial
 from time import perf_counter_ns as clock
 
 import numpy as np
@@ -44,7 +45,10 @@ def energy(a):
 
 
 class Link:
-    def __init__(self, direction):
+    def __init__(self, direction, *, audit=True):
+        check(type(audit) is bool, "audit must be boolean")
+        check(audit or direction == "pusch", "only PUSCH can disable audit")
+        self.audit = audit
         self.down = direction == "pdsch"
         self.cfg = fixture(direction, int(self.down))[0]
         if self.down:
@@ -55,6 +59,10 @@ class Link:
         )
         self.tx = sch.pdsch_tx if self.down else sch.pusch_tx_offline
         self.rx = sch.pdsch_rx_offline if self.down else sch.pusch_rx
+        if not audit:
+            from srsran_cupy.channel_processors.ul import _pusch_rx
+
+            self.rx = partial(_pusch_rx, allow_empty=False, audit=False)
         n = 512 if self.down else 4096
         self.mod = OfdmModulator(0, self.cfg["grid_n_rb"], n)
         self.demod = OfdmDemodulator(0, self.cfg["grid_n_rb"], n, scale=1 / n)
@@ -91,6 +99,7 @@ def outcome(i, tb, rx):
 
 
 def trial(link, plan, i, source):
+    check(link.audit, "quality requires full audit")
     rng = np.random.default_rng(plan["seed"] + i)
     tb = rng.integers(256, size=plan["tb_bits"] // 8, dtype=np.uint8)
     t, samples = link.transmit(xp.asarray(tb))
@@ -154,6 +163,7 @@ def trial(link, plan, i, source):
 
 
 def replay(link, plan):
+    check(plan.get("audit", True) is link.audit, "audit mode mismatch")
     # 固定 32 个独立输入，按序循环；队列里只保存预定到达的编号。
     bank = []
     for i in range(32):
@@ -225,6 +235,17 @@ def replay(link, plan):
 
 def read(folder):
     plan = json.loads((folder / "plan.json").read_bytes())
+    # 旧版没有开关，所有归档均使用完整审计。
+    audit = plan.get("audit", True)
+    check(type(audit) is bool, "audit must be boolean")
+    check(
+        audit
+        or (
+            plan["mode"] in (*MODES, "load")
+            and plan.get("config", {}).get("direction") == "pusch"
+        ),
+        "invalid audit mode",
+    )
     rows = [
         json.loads(line) for line in (folder / "rows.jsonl").read_text().splitlines()
     ]
@@ -250,6 +271,7 @@ def read(folder):
 
 def summarize(folder, reference=None):
     plan, rows = read(folder)
+    metadata = {"audit": plan["audit"]} if "audit" in plan else {}
     check(reference is None or plan["mode"] == "quality", "pair quality runs only")
     if plan["mode"] == "quality":
         result = quality(plan, rows)
@@ -295,10 +317,12 @@ def summarize(folder, reference=None):
                 a, b = map(sum, zip(*(r[k] for r in available)))
                 result[k] = 100 * math.sqrt(a / b) if k == "evm" else a / b
         result["frontend_frames"] = coverage
+        result.update(metadata)
         return result
     if plan["mode"] == "load":
         stop = (plan["count"] - 1) * plan["period_ns"]
         return dict(
+            **metadata,
             peak=max(r.get("waiting", 0) for r in rows),
             backlog=sum(r["end_ns"] > stop for r in rows),
             drain_ns=max(r["end_ns"] for r in rows) - stop,
@@ -309,6 +333,7 @@ def summarize(folder, reference=None):
         )
     ns = sorted(r["ns"] for r in rows)
     return dict(
+        **metadata,
         count=len(ns),
         median_ns=statistics.median(ns),
         p95_ns=ns[math.ceil(0.95 * len(ns)) - 1],
@@ -327,7 +352,17 @@ def main():
     parser.add_argument("--seed", type=int, default=2401)
     parser.add_argument("--snr", type=float)
     parser.add_argument("--reference", type=Path)
+    parser.add_argument(
+        "--no-audit",
+        action="store_true",
+        help="skip PUSCH diagnostic recomputation for timing/load only",
+    )
     args = parser.parse_args()
+    check(
+        not args.no_audit
+        or (args.direction == "pusch" and args.mode in (*MODES, "load")),
+        "--no-audit requires PUSCH timing or load",
+    )
     if args.mode == "report":
         print(json.dumps(summarize(args.out, args.reference), allow_nan=False))
         return
@@ -341,8 +376,9 @@ def main():
     check(args.snr is None or math.isfinite(args.snr), "invalid SNR")
     backend = os.environ.get("SRSRAN_CUPY_BACKEND")
     check(backend == xp.__name__, "set SRSRAN_CUPY_BACKEND explicitly")
-    link = Link(args.direction)
+    link = Link(args.direction, audit=not args.no_audit)
     plan = dict(
+        audit=link.audit,
         mode=args.mode,
         service="rx_only" if args.mode == "load" else args.mode,
         busy_wait=args.mode == "load",

@@ -6,12 +6,13 @@ array backend. No test data or precomputed signal values are loaded here.
 """
 from __future__ import annotations
 
+from functools import lru_cache
 from math import isfinite, sqrt
 from numbers import Integral, Real
 
 import numpy as np
 
-from .gold import _require_cupy, gold_complex_cpu, gold_complex_gpu
+from .gold import NC, _require_cupy, gold_complex_cpu, gold_complex_gpu
 from .grid import ReferenceSignals
 from .low_papr import low_papr_generate_cpu, low_papr_generate_gpu
 
@@ -25,6 +26,10 @@ def _int(name, value, lo, hi):
 
 
 def _indices(name, values, maximum):
+    # The shared-channel processor passes a range of contiguous PRBs. Its
+    # endpoints suffice to validate every index without a Python loop per RB.
+    if isinstance(values, range) and values.step == 1 and 0 <= values.start < values.stop <= maximum + 1:
+        return tuple(values)
     indices = tuple(_int(name, x, 0, maximum) for x in values)
     if not indices or any(b <= a for a, b in zip(indices, indices[1:])):
         raise ValueError(f"{name} must be nonempty, unique and increasing")
@@ -112,6 +117,78 @@ def _pdcch(xp, *, slot, n_id, rbs, start_symbol, duration, reference_rb=0,
     return _pack(xp, symbols, rbs, xp.asarray([[1, 5, 9]], dtype=xp.int32), rows[None, :, :])
 
 
+@lru_cache(maxsize=1)
+def _sch_kernel():
+    # Each thread computes one QPSK pilot shared by all layers. No temporary
+    # arrays for seeds, bits, signs or coordinates, even for a single RB.
+    return _require_cupy().RawKernel(r"""
+    extern "C" __global__ void sch_dmrs(
+        int* port, int* symbol, int* carrier, float2* value,
+        int count, int width, int first_rb, int start_bit, int kind,
+        int slot, unsigned nid, int scid, float amp, unsigned long long symbols,
+        int layers, unsigned rows)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= count) return;
+        int s = i / width, j = i % width;
+        int l = (symbols >> (4 * s)) & 15;
+        unsigned x1 = 1;
+        unsigned x2 = (((14 * slot + l + 1) * (2 * nid + 1) << 17)
+                       + 2 * nid + scid) & 0x7fffffffU;
+
+        // Bit 0 is the next output. TS 38.211 5.2.1 reads at most 3 bits
+        // ahead, so the low 28 feedback bits all use the old 31-bit state.
+        // Keep its last 3 bits and append these 28 bits in parallel.
+        int skip = start_bit + 2 * j;
+        for (; skip >= 28; skip -= 28) {
+            unsigned f1 = x1 ^ (x1 >> 3);
+            unsigned f2 = x2 ^ (x2 >> 1) ^ (x2 >> 2) ^ (x2 >> 3);
+            x1 = (x1 >> 28) | ((f1 & 0x0fffffffU) << 3);
+            x2 = (x2 >> 28) | ((f2 & 0x0fffffffU) << 3);
+        }
+        unsigned pair = (x1 ^ x2) >> skip;
+        int per_rb = kind == 1 ? 6 : 4;
+        int m = j % per_rb;
+        int k = 12 * (first_rb + j / per_rb)
+                + (kind == 1 ? 2 * m : 6 * (m / 2) + m % 2);
+        int groups = kind + 1;
+        for (int p = 0; p < layers; ++p) {
+            int row = (rows >> (4 * p)) & 15;
+            int dest = p * count + i;
+            int flip = (row & j & 1) ^ ((row >= 2 * groups) & (s & 1));
+            float a = flip ? -amp : amp;
+            port[dest] = p;
+            symbol[dest] = l;
+            carrier[dest] = k + (row / 2 % groups) * kind;
+            value[dest] = make_float2((pair & 1) ? -a : a, (pair & 2) ? -a : a);
+        }
+    }
+    """, "sch_dmrs")
+
+
+def _contiguous_sch_gpu(xp, slot, nid, scid, symbols, rbs, ref, kind, ports, gain):
+    """Validated contiguous Gold allocation. The four outputs belong to the caller."""
+    # At most 14 symbol indices (0..13) and 8 port rows (0..11) fit in
+    # 64 and 32 bits respectively. Pass them by value on the current stream.
+    symbol_bits = sum(v << (4 * i) for i, v in enumerate(symbols))
+    port_bits = sum(v << (4 * i) for i, v in enumerate(ports))
+    per_rb = len(_PATTERNS[kind])
+    width = per_rb * len(rbs)
+    count = width * len(symbols)
+    start = NC + 2 * per_rb * (rbs[0] - ref)
+    size = len(ports) * count
+    coords = tuple(xp.empty(size, dtype=xp.int32) for _ in range(3))
+    values = xp.empty(size, dtype=xp.complex64)
+    _sch_kernel()(
+        ((count + 127) // 128,), (128,),
+        (*coords, values, np.int32(count), np.int32(width), np.int32(rbs[0]),
+         np.int32(start), np.int32(kind), np.int32(slot), np.uint32(nid),
+         np.int32(scid), np.float32(gain / sqrt(2)), np.uint64(symbol_bits),
+         np.int32(len(ports)), np.uint32(port_bits)),
+    )
+    return ReferenceSignals(*coords, values)
+
+
 def _sch(xp, uplink, *, slot, symbols, rbs, n_id=None, n_scid=0, dmrs_type=1,
          layers=1, reference_rb=0, amplitude=1.0, dmrs_ports=None,
          normalize_precoding=False, n_rs_id=None):
@@ -162,6 +239,9 @@ def _sch(xp, uplink, *, slot, symbols, rbs, n_id=None, n_scid=0, dmrs_type=1,
         low = low_papr_generate_cpu if xp is np else low_papr_generate_gpu
         seq = low(group, 0, 0, 1, per_rb * len(rbs)) * np.float32(gain)
         base = xp.broadcast_to(seq, (len(symbols), seq.size))
+    elif xp is not np and rbs[-1] - rbs[0] + 1 == len(rbs):
+        return _contiguous_sch_gpu(xp, slot, _int("n_id", n_id, 0, 65535), n_scid,
+                                   symbols, rbs, ref, kind, ports, gain)
     else:
         base = _gold_rows(xp, slot, n_id, n_scid, symbols, rbs, ref, per_rb, gain, 14)
 

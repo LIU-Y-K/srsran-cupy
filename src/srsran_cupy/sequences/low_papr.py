@@ -3,7 +3,7 @@
 The implementation follows TS 38.211 section 5.2.2 and the generic
 ``low_papr_sequence_generator_impl`` shipped in srsRAN Project
 ``release_25_10``.  The four short-sequence phase tables below are a compact
-encoding of the official srsRAN/3GPP tables.  They are decoded at import time
+encoding of the official srsRAN/3GPP tables.  They are decoded on first use
 to keep this source file reviewable.
 
 This module is derived from the srsRAN Project implementation, which is
@@ -225,7 +225,7 @@ def _host_integer_array(value: Any, name: str) -> np.ndarray:
 
 
 def _validated_parameters(
-    u: Any, v: Any, n_cs: Any, n_cs_max: Any, m_zc: int
+    u: Any, v: Any, n_cs: Any, n_cs_max: Any, m_zc: int, *, single_gpu: bool = False
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, tuple[int, ...]]:
     try:
         m_zc_int = int(m_zc)
@@ -243,6 +243,14 @@ def _validated_parameters(
         )
     except ValueError as exc:
         raise ValueError("u, v, n_cs and n_cs_max are not broadcast-compatible") from exc
+
+    # For a single GPU sequence, skip five NumPy reductions on host scalars.
+    # Invalid inputs still go through the common checks for precise diagnostics.
+    if single_gpu and u_h.size == 1:
+        cs, limit = n_cs_h.item(), n_cs_max_h.item()
+        if (0 <= u_h.item() <= 29 and v_h.item() in (0, 1) and cs >= 0
+                and limit > 0 and (cs == 0 or 24 % limit == 0)):
+            return u_h, v_h, n_cs_h, n_cs_max_h, u_h.shape
 
     if np.any((u_h < 0) | (u_h > 29)):
         raise ValueError("u must be in [0, 29]")
@@ -328,6 +336,70 @@ def low_papr_generate_cpu(
     return _generate(np, u_h, v_h, n_cs_h, n_cs_max_h, int(m_zc))
 
 
+@lru_cache(maxsize=1)
+def _single_sequence_kernel(cp):
+    """One launch for B=1. Only the kernel object is retained across calls."""
+    return cp.RawKernel(r"""
+    extern "C" __global__
+    void low_papr_single(float2* out, int length, int n_zc, long long root,
+                         double phase_step, double alpha) {
+        const int n = blockIdx.x * blockDim.x + threadIdx.x;
+        if (n >= length) return;
+
+        int argument;
+        if (length <= 24) {
+            // The short-sequence root argument holds 2 bits per phase index.
+            argument = 2 * int((root >> (2 * n)) & 3) - 3;
+        } else {
+            const int m = length == 30 ? n + 1 : n % n_zc;
+            // The product can exceed signed int32 for the largest sequences.
+            argument = -int((root * m * (m + 1)) % (2 * n_zc));
+        }
+
+        // Match _generate: compute angles in double, round both phasors
+        // to complex64 before multiplying by the cyclic shift.
+        double s, c;
+        sincos(phase_step * argument, &s, &c);
+        const float re = float(c), im = float(s);
+        if (alpha == 0.0) {
+            out[n] = make_float2(re, im);
+        } else {
+            sincos(alpha * n, &s, &c);
+            out[n] = make_float2(re * float(c) - im * float(s),
+                                 im * float(c) + re * float(s));
+        }
+    }
+    """, "low_papr_single")
+
+
+def _single_q(u: int, v: int, n_zc: int) -> int:
+    # _q_values rounds q_hat to nearest and adds (-1)^floor(2*q_hat) * v.
+    # At denominator 31, a noninteger is at least 1/62 from any integer
+    # or half-integer, well above float32 roundoff for the supported lengths.
+    whole, remainder = divmod(n_zc * (u + 1), 31)
+    return whole + (v if remainder < 16 else 1 - v)
+
+
+def _generate_single_gpu(cp, u, v, n_cs, n_cs_max, m_zc):
+    n_zc = _n_zc(m_zc)
+    if m_zc in _PHI_B64:
+        # A row takes at most 48 bits. Pass it by value to avoid a table upload.
+        row = _short_phi_table(m_zc)[u.item()]
+        root = sum(((int(phi) + 3) // 2) << (2 * i) for i, phi in enumerate(row))
+    elif m_zc == 30:
+        root = u.item() + 1
+    else:
+        root = _single_q(u.item(), v.item(), n_zc)
+    alpha = 2.0 * np.pi * n_cs.item() / n_cs_max.item()
+    out = cp.empty(u.shape + (m_zc,), dtype=cp.complex64)
+    _single_sequence_kernel(cp)(
+        ((m_zc + 127) // 128,), (128,),
+        (out, np.int32(m_zc), np.int32(n_zc), np.int64(root),
+         np.float64(np.pi / n_zc), np.float64(alpha)),
+    )
+    return out
+
+
 def low_papr_generate_gpu(
     u: Any,
     v: Any,
@@ -347,7 +419,11 @@ def low_papr_generate_gpu(
     except ImportError as exc:
         raise RuntimeError("low_papr_generate_gpu requires CuPy") from exc
 
-    u_h, v_h, n_cs_h, n_cs_max_h, _ = _validated_parameters(u, v, n_cs, n_cs_max, m_zc)
+    u_h, v_h, n_cs_h, n_cs_max_h, _ = _validated_parameters(
+        u, v, n_cs, n_cs_max, m_zc, single_gpu=True
+    )
+    if u_h.size == 1:
+        return _generate_single_gpu(cp, u_h, v_h, n_cs_h, n_cs_max_h, int(m_zc))
     return _generate(cp, u_h, v_h, n_cs_h, n_cs_max_h, int(m_zc))
 
 

@@ -9,8 +9,16 @@ export SRSRAN_CUPY_BACKEND=cupy
 python -I -B bench/channel_processors/link.py quality artifacts/dl-gpu --direction pdsch --snr -10 --seed 37262220 --count 10 --reference artifacts/dl-ref
 python -I -B bench/channel_processors/link.py report artifacts/dl-gpu --reference artifacts/dl-ref
 python -I -B bench/channel_processors/link.py rx_only artifacts/ul-rx --direction pusch --warmup 20 --count 100
+python -I -B bench/channel_processors/link.py rx_only artifacts/ul-rx-lite --direction pusch --warmup 20 --count 100 --no-audit
+python -I -B bench/channel_processors/link.py report artifacts/ul-rx-lite
 python -I -B bench/channel_processors/link.py load artifacts/ul-load --direction pusch --warmup 20 --count 10000
 ~~~
+
+默认保留完整审计。仅 PUSCH 的 `rx_only`、`link_resident`、`link_host` 和 `load` 可加
+`--no-audit`，省去独立重算的估计器诊断阶段。实际信道估计、均衡、译码和 CRC 检查照常执行。
+新记录的 `plan.json` 与汇总均含布尔字段 `audit`。旧记录无此字段，按完整审计解释。
+`report` 只读归档，不能覆盖模式。对照时固定提交、后端、种子、预热和样本量，分目录报告，
+不合并两种模式的分位数。质量扫点、官方向量及阶段重读始终使用完整审计。
 
 ## 独立试验
 

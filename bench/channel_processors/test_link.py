@@ -144,7 +144,7 @@ def test_load_continues_after_wrong_tb(
     monkeypatch.setattr(
         phy, "receive", lambda iq: receive(replacement if next(ids) == 1 else iq)
     )
-    monkeypatch.setattr(link, "Link", lambda direction: phy)
+    monkeypatch.setattr(link, "Link", lambda direction, *, audit: phy)
     # 每帧在到达时开始，100 微秒后完成，不依赖 CI 主机速度。
     ticks = iter([0] + [i * 1000000 + dt for i in range(3) for dt in (0, 0, 100000)])
     monkeypatch.setattr(link, "clock", lambda: next(ticks))
@@ -200,6 +200,7 @@ def test_replay_rejects_invalid_output(mode, warmup, missing):
     import link
 
     phy = SimpleNamespace(
+        audit=True,
         transmit=lambda x: (None, x),
         channel=lambda x: x,
         receive=lambda iq: SimpleNamespace(
@@ -258,3 +259,74 @@ def test_missing_tb_keeps_available_frontend(tmp_path, monkeypatch):
     assert result["frontend_frames"] == dict(pre=1, evm=1, pilot=0, data=0)
     assert result["missing_bits"] == 336 and result["pre_ber"] == 0
     assert "evm" in result and "pilot" not in result and "data" not in result
+
+
+@pytest.mark.parametrize("mode", ["rx_only", "link_host", "link_resident", "load"])
+def test_pusch_timing_audit(tmp_path, monkeypatch, mode):
+    import link
+    import sys
+
+    monkeypatch.setenv("SRSRAN_CUPY_BACKEND", link.xp.__name__)
+    rows = []
+    for audit in (True, False):
+        out = tmp_path / str(audit)
+        args = [
+            "link",
+            mode,
+            str(out),
+            "--direction",
+            "pusch",
+            "--count",
+            "1",
+            "--warmup",
+            "0",
+        ]
+        monkeypatch.setattr(sys, "argv", args if audit else args + ["--no-audit"])
+        link.main()
+        plan, samples = link.read(out)
+        assert plan["audit"] is audit and summarize(out)["audit"] is audit
+        rows.append(samples[0])
+    for key in ("payload", "output", "crc_ok", "error_bits", "iterations"):
+        assert rows[0][key] == rows[1][key]
+
+
+def test_pusch_audit_stages():
+    import link
+
+    full = link.Link("pusch")
+    fast = link.Link("pusch", audit=False)
+    tb = link.xp.arange(full.cfg["tbs_bits"] // 8, dtype=link.xp.uint8)
+    iq = full.channel(full.transmit(tb)[1])
+    a, b = full.receive(iq), fast.receive(iq)
+    assert a.tb_crc_ok and b.tb_crc_ok
+    assert "front_rx_port0_dmrs_ls" in a.stages.keys() - b.stages.keys()
+    for key, value in b.stages.items():
+        assert link.to_host(value).tobytes() == link.to_host(a.stages[key]).tobytes()
+    with pytest.raises(ValueError, match="quality"):
+        link.trial(fast, {}, 0, None)
+    with pytest.raises(ValueError, match="mismatch"):
+        next(link.replay(fast, {"audit": True}))
+
+
+@pytest.mark.parametrize(
+    "mode,direction", [("quality", "pusch"), ("report", "pusch"), ("rx_only", "pdsch")]
+)
+def test_reject_no_audit(tmp_path, monkeypatch, mode, direction):
+    import link
+    import sys
+
+    args = ["link", mode, str(tmp_path), "--direction", direction, "--no-audit"]
+    monkeypatch.setattr(sys, "argv", args)
+    with pytest.raises(ValueError, match="--no-audit"):
+        link.main()
+
+
+@pytest.mark.parametrize("audit", [False, "false", 0, None])
+def test_reject_invalid_audit_plan(tmp_path, plan, audit):
+    save(
+        tmp_path,
+        dict(plan, audit=audit, config={"direction": "pdsch"}),
+        [sample(0), sample(1)],
+    )
+    with pytest.raises(ValueError, match="audit"):
+        summarize(tmp_path)

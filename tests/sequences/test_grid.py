@@ -139,3 +139,41 @@ def test_grid_alias_and_broadcast(backend):
     with pytest.raises(ValueError, match="broadcast"):
         scatter(refs, xp.broadcast_to(grid, (2, 1, 1024)), overwrite=True)
     xp.testing.assert_array_equal(grid, expected)
+
+
+@pytest.mark.parametrize("count", [1, 12, 72, 256, 257, 1024, 1025])
+def test_map_snapshots_aliased_values_across_warps(backend, count):
+    xp, scatter, _ = backend
+    grid = xp.arange(count, dtype=xp.float32).astype(xp.complex64).reshape(1, 1, count)
+    zeros = xp.zeros(count, dtype=xp.int32)
+    reverse = xp.arange(count - 1, -1, -1, dtype=xp.int32)
+    refs = ReferenceSignals(zeros, zeros, reverse, grid[0, 0])
+    expected = grid[:, :, ::-1].copy()
+    assert scatter(refs, grid, overwrite=True) is grid
+    xp.testing.assert_array_equal(grid, expected)
+
+
+@pytest.mark.parametrize("count", [72, 1024, 1025])
+def test_map_rechecks_coordinates_and_rejects_entire_write(backend, count):
+    xp, scatter, _ = backend
+    grid = xp.zeros((1, 1, count), dtype=xp.complex64)
+    zeros = xp.zeros(count, dtype=xp.int32)
+    k = xp.arange(count, dtype=xp.int32)
+    refs = ReferenceSignals(zeros, zeros, k, xp.ones(count, dtype=xp.complex64))
+    scatter(refs, grid)
+    grid[:, :, 1:] = 0
+    before = grid.copy()
+    # Overlap at index 0, duplicate across warps, then out of bounds.
+    k[-1] = 1
+    k[-2] = count
+    with pytest.raises(ValueError, match="bounds"):
+        scatter(refs, grid)
+    xp.testing.assert_array_equal(grid, before)
+    k[-2] = count - 2
+    with pytest.raises(ValueError, match="duplicate"):
+        scatter(refs, grid)
+    xp.testing.assert_array_equal(grid, before)
+    k[-1] = count - 1
+    with pytest.raises(ValueError, match="nonzero"):
+        scatter(refs, grid)
+    xp.testing.assert_array_equal(grid, before)

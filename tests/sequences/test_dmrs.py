@@ -96,6 +96,51 @@ def test_pusch_dft_precoding_single_layer(api):
     xp.testing.assert_array_equal(a.subcarrier, xp.tile(b.subcarrier + 23 * 12, 2))
 
 
+@pytest.mark.gpu
+@pytest.mark.parametrize("channel, options", [
+    ("pdsch", dict(symbols=(2,), rbs=range(24, 26), reference_rb=1)),
+    ("pusch", dict(symbols=(2,), rbs=range(246, 258))),
+    ("pdsch", dict(symbols=range(14), rbs=range(275), layers=4, dmrs_ports=(3, 2, 1, 0))),
+    ("pdsch", dict(symbols=(0, 1, 4, 5, 8, 9, 12, 13), rbs=range(250, 275),
+                   reference_rb=249, dmrs_type=2, layers=8,
+                   dmrs_ports=(0, 1, 2, 3, 4, 5, 6, 11), normalize_precoding=True)),
+    ("pusch", dict(symbols=(12, 13), rbs=(274,), dmrs_type=2,
+                   layers=4, dmrs_ports=(11, 0, 7, 5))),
+])
+def test_contiguous_gpu_matches_cpu_on_current_stream(channel, options):
+    """Check far offsets, packed symbol/row indices and retained results."""
+    import cupy as cp
+
+    config = dict(slot=159, n_id=65535, n_scid=1, amplitude=1.4142, **options)
+    expected = seq.dmrs_generate_cpu(channel, **config)
+    with cp.cuda.Stream(non_blocking=True) as stream:
+        actual = seq.dmrs_generate_gpu(channel, **config)
+        second = seq.dmrs_generate_gpu(channel, **(config | {"n_id": 0}))
+        stream.synchronize()
+    for name in ("port", "symbol", "subcarrier", "value"):
+        column = getattr(actual, name)
+        assert column.dtype == getattr(expected, name).dtype
+        assert not cp.may_share_memory(column, getattr(second, name))
+        np.testing.assert_array_equal(column.get(), getattr(expected, name))
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("kind, per_rb", [(1, 6), (2, 4)])
+def test_fused_dmrs_uses_public_gold_bit_order_and_offset(kind, per_rb):
+    import cupy as cp
+
+    slot, nid, scid = 9, 26470, 1
+    symbols, rbs, ref = (2, 5, 11), range(24, 39), 1
+    pilots = seq.dmrs_generate("pdsch", slot=slot, n_id=nid, n_scid=scid,
+                               symbols=symbols, rbs=rbs, reference_rb=ref, dmrs_type=kind)
+    seeds = [((14 * slot + l + 1) * (2 * nid + 1) * 2**17 + 2 * nid + scid) % 2**31
+             for l in symbols]
+    expected = seq.gold_bits(seeds, 2 * per_rb * len(rbs), offset=2 * per_rb * (rbs[0] - ref))
+    # Row 0 has no CDM sign flips. Each complex64 stores I then Q.
+    bits = (pilots.value.view(cp.float32) < 0).astype(cp.uint8)
+    cp.testing.assert_array_equal(bits.reshape(len(symbols), -1), expected)
+
+
 @pytest.mark.cpu
 @pytest.mark.parametrize("opts", [
     {"n_id": -1}, {"slot": 160}, {"symbols": (0, 14)}, {"symbols": ()},

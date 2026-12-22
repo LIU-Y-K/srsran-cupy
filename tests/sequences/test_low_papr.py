@@ -309,6 +309,50 @@ def test_backend_dispatch() -> None:
         low_papr_generate(5, 1, 2, 8, 48, backend="other")
 
 
+@pytest.mark.cpu
+def test_single_root_matches_float32_for_all_supported_inputs() -> None:
+    from srsran_cupy.sequences.low_papr import _n_zc, _q_values, _single_q
+
+    u, v = np.indices((30, 2))
+    for length in SUPPORTED_SEQUENCE_SIZES:
+        if length >= 36:
+            nz = _n_zc(length)
+            roots = [[_single_q(i, j, nz) for j in range(2)] for i in range(30)]
+            np.testing.assert_array_equal(roots, _q_values(u, v, nz))
+
+
+@pytest.mark.gpu
+def test_single_gpu_parameter_checks_match_cpu() -> None:
+    for args in ((30, 0, 0, 8), (0, -1, 0, 8), (0, 0, -1, 8),
+                 (0, 0, 0, 0), (0, 0, 1, 5), (np.nan, 0, 0, 1), (0, 0.5, 0, 1)):
+        with pytest.raises((TypeError, ValueError)) as err:
+            low_papr_generate_cpu(*args, 144)
+        with pytest.raises(type(err.value)) as actual:
+            low_papr_generate_gpu(*args, 144)
+        assert str(err.value) == str(actual.value)
+    expected = low_papr_generate_cpu(2, 1, 0, 5, 144)
+    actual = low_papr_generate_gpu(2.0, [1.0], 0, 5, 144)
+    np.testing.assert_allclose(actual.get(), expected[None], rtol=0, atol=2e-6)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("m_zc", [6, 12, 18, 24, 30, 36, 144, 1632])
+def test_gpu_singleton_retains_shape_and_matches_batch(m_zc: int) -> None:
+    import cupy as cp
+
+    # Cover the last row of each short table, the length-30 formula,
+    # products above INT32_MAX, and shifts that cannot be narrowed to int32.
+    large = np.iinfo(np.int64).max
+    cases = [(29, 1, 23, 24), (0, 0, 0, large), (7, 1, large, 8)]
+    batch = low_papr_generate_gpu(*zip(*cases), m_zc)
+    for index, (u, v, n_cs, n_cs_max) in enumerate(cases):
+        expected = low_papr_generate_cpu(u, v, n_cs, n_cs_max, m_zc)
+        actual = low_papr_generate_gpu(u, [[v]], [n_cs], n_cs_max, m_zc)
+        assert actual.shape == (1, 1, m_zc) and actual.dtype == cp.complex64
+        cp.testing.assert_allclose(actual[0, 0], batch[index], rtol=0, atol=2e-6)
+        np.testing.assert_allclose(actual[0, 0].get(), expected, rtol=0, atol=2e-6)
+
+
 @pytest.mark.gpu
 @pytest.mark.parametrize("m_zc", [6, 12, 24, 30, 36, 144, 1632])
 def test_gpu_matches_cpu_for_scalar_and_batch(m_zc: int) -> None:

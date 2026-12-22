@@ -25,7 +25,7 @@ Note on Orin NX compatibility:
 
 from typing import Any, Optional
 
-from srsran_cupy.common.backend import xp
+from srsran_cupy.common.backend import GPU, xp
 
 from .precoding_constants import NRE, ci8_to_complex64, complex64_to_cbf16
 from .precoding_weight_matrix import PrecodingConfiguration, PrecodingWeightMatrix
@@ -67,21 +67,36 @@ class ChannelPrecoder:
                 )
             )
 
-        # Elementwise broadcast + reduction avoids cuBLAS GEMM allocation on Orin NX (L <= 4, P <= 4)
+        do_q = self.default_quantize_cbf16 if quantize_cbf16 is None else bool(quantize_cbf16)
+
+        if output is not None and output.shape != (nof_tx_ports, nof_re):
+            raise ValueError(
+                "Output buffer shape {} does not match expected ({}, {})".format(
+                    output.shape, nof_tx_ports, nof_re
+                )
+            )
+
+        if GPU:
+            from ._gpu_kernels import apply_precoding_fused_gpu
+
+            return apply_precoding_fused_gpu(
+                x,
+                precoding.to_layer_by_port(),
+                nof_layers,
+                nof_tx_ports,
+                nof_re,
+                do_q,
+                output=output,
+            )
+
+        # NumPy path: elementwise broadcast + reduction (L <= 4, P <= 4)
         w_pl = precoding.to_port_by_layer()  # (nof_ports, nof_layers), plain transpose
         y = xp.sum(w_pl[:, :, None] * x[None, :, :], axis=1).astype(xp.complex64, copy=False)
 
-        do_q = self.default_quantize_cbf16 if quantize_cbf16 is None else bool(quantize_cbf16)
         if do_q:
             y = complex64_to_cbf16(y)
 
         if output is not None:
-            if output.shape != (nof_tx_ports, nof_re):
-                raise ValueError(
-                    "Output buffer shape {} does not match expected ({}, {})".format(
-                        output.shape, nof_tx_ports, nof_re
-                    )
-                )
             output[...] = y
             return output
         return y
@@ -99,11 +114,58 @@ class ChannelPrecoder:
         `input_symbols` has interleaved layout `[L0_RE0, L1_RE0, ..., L0_RE1, ...]`
         with length `nof_layers * nof_re` (supports `ci8_t` int8 `(N, 2)` or `complex64`).
         """
+        nof_layers = precoding.get_nof_layers()
+        nof_tx_ports = precoding.get_nof_ports()
+        if nof_tx_ports < nof_layers:
+            raise ValueError(
+                "Number of TX ports ({}) must be >= number of layers ({})".format(nof_tx_ports, nof_layers)
+            )
+
+        do_q = self.default_quantize_cbf16 if quantize_cbf16 is None else bool(quantize_cbf16)
+
+        if GPU:
+            raw = xp.asarray(input_symbols)
+            if raw.dtype == xp.int8:
+                if raw.ndim != 2 or raw.shape[-1] != 2:
+                    raise ValueError("int8 ci8 array must have shape (N, 2), got {}".format(raw.shape))
+                total_syms = int(raw.shape[0])
+                is_ci8 = True
+            else:
+                raw = raw.astype(xp.complex64, copy=False)
+                if raw.ndim != 1:
+                    raise ValueError("input_symbols must be 1D (or int8 (N, 2)), got shape {}".format(raw.shape))
+                total_syms = int(raw.size)
+                is_ci8 = False
+
+            if total_syms % nof_layers != 0:
+                raise ValueError(
+                    "Input size ({}) must be a multiple of precoding layers ({})".format(total_syms, nof_layers)
+                )
+            nof_re = total_syms // nof_layers
+            if output is not None and output.shape != (nof_tx_ports, nof_re):
+                raise ValueError(
+                    "Output buffer shape {} does not match expected ({}, {})".format(
+                        output.shape, nof_tx_ports, nof_re
+                    )
+                )
+
+            from ._gpu_kernels import apply_interleaved_precoding_fused_gpu
+
+            return apply_interleaved_precoding_fused_gpu(
+                raw,
+                precoding.to_layer_by_port(),
+                nof_layers,
+                nof_tx_ports,
+                nof_re,
+                do_q,
+                is_ci8=is_ci8,
+                output=output,
+            )
+
         x_1d = ci8_to_complex64(input_symbols)
         if x_1d.ndim != 1:
             raise ValueError("input_symbols must be 1D (or int8 (N, 2)), got shape {}".format(x_1d.shape))
 
-        nof_layers = precoding.get_nof_layers()
         if x_1d.size % nof_layers != 0:
             raise ValueError(
                 "Input size ({}) must be a multiple of precoding layers ({})".format(x_1d.size, nof_layers)
@@ -156,6 +218,15 @@ class ChannelPrecoder:
             )
 
         w_tensor = precoding_config.as_tensor()  # (nof_prg, nof_layers, nof_ports)
+        do_q = self.default_quantize_cbf16 if quantize_cbf16 is None else bool(quantize_cbf16)
+
+        if GPU:
+            from ._gpu_kernels import apply_multi_prg_precoding_fused_gpu
+
+            return apply_multi_prg_precoding_fused_gpu(
+                x, w_tensor, nof_layers, nof_ports, nof_re, re_per_prg, do_q
+            )
+
         if nof_re % re_per_prg == 0:
             used_prg = nof_re // re_per_prg
             x_blk = x.reshape(nof_layers, used_prg, re_per_prg)  # (L, G, R)
@@ -169,10 +240,13 @@ class ChannelPrecoder:
             w_plr = xp.transpose(w_per_re, (2, 1, 0))  # (P, L, R)
             y = xp.sum(w_plr * x[None, :, :], axis=1).astype(xp.complex64, copy=False)
 
-        do_q = self.default_quantize_cbf16 if quantize_cbf16 is None else bool(quantize_cbf16)
         if do_q:
             y = complex64_to_cbf16(y)
         return xp.ascontiguousarray(y)
+
+
+_DEFAULT_PRECODER_Q = ChannelPrecoder(default_quantize_cbf16=True)
+_DEFAULT_PRECODER_RAW = ChannelPrecoder(default_quantize_cbf16=False)
 
 
 def create_channel_precoder(quantize_cbf16: bool = True) -> ChannelPrecoder:
@@ -187,7 +261,8 @@ def apply_precoding(
     quantize_cbf16: bool = True,
 ) -> Any:
     """Functional public entry point for channel precoding."""
-    return ChannelPrecoder(default_quantize_cbf16=quantize_cbf16).apply_precoding(
+    precoder = _DEFAULT_PRECODER_Q if quantize_cbf16 else _DEFAULT_PRECODER_RAW
+    return precoder.apply_precoding(
         input_layers, precoding, output=output, quantize_cbf16=quantize_cbf16
     )
 

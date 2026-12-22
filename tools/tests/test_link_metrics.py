@@ -79,6 +79,22 @@ def test_deadline_inclusive_correctness_independent_of_lateness():
         delivery(plan, rows)
 
 
+def test_delivery_distinct_percentiles_and_max():
+    # N=171 gives 0.95*N=162.45 (ceil=163) and 0.99*N=169.29 (ceil=170),
+    # separating nearest-rank ceiling from rounding/floor and from maximum=171.
+    completed = 171
+    period = 1000
+    plan = dict(count=completed + 2, tb_bits=64, period_ns=period, deadline_ns=150)
+    rows = [dict(complete(i), end_ns=i * period + (i + 1)) for i in range(completed)]
+    rows.append(dict(id=completed, state='dropped', end_ns=completed * period))
+    rows.append(dict(id=completed + 1, state='timeout', end_ns=(completed + 1) * period + 500))
+    result = delivery(plan, reversed(rows))
+    assert result['completed'] == completed
+    assert result['dropped'] == 1 and result['timeout'] == 1 and result['late'] == 21
+    assert result['on_time_correct'] == 150
+    assert result['completed_latency_ns'] == dict(median=86, p95=163, p99=170, maximum=171)
+
+
 def test_cli(tmp_path, monkeypatch, capsys):
     plan, rows = tmp_path / 'plan.json', tmp_path / 'samples.jsonl'
     plan.write_text(json.dumps(dict(count=2, tb_bits=8)), encoding='utf-8')

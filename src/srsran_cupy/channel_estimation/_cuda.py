@@ -35,39 +35,41 @@ extern "C" __global__ void eq_1xn_kernel(
     float* __restrict__ out_nv,
     int nof_ports,
     int nof_re,
-    float tx_scaling
+    double tx_scaling
 ) {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (idx >= nof_re) return;
 
     bool ok = true;
-    float ch_mod_sq = 0.0f;
-    float nvar_acc = 0.0f;
-    float2 re_out = make_float2(0.0f, 0.0f);
+    double ch_mod_sq = 0.0;
+    double nvar_acc = 0.0;
+    double re_x = 0.0;
+    double re_y = 0.0;
 
     for (int p = 0; p < nof_ports; ++p) {
-        float nv_p = nvar[p];
+        double nv_p = (double)nvar[p];
         float2 h_raw = ch[p * nof_re + idx];
         float2 y_raw = rx[p * nof_re + idx];
-        if (!(isfinite(nv_p) && nv_p > 0.0f && isfinite(h_raw.x) && isfinite(h_raw.y))) {
+        if (!(isfinite(nv_p) && nv_p > 0.0 && isfinite(h_raw.x) && isfinite(h_raw.y))) {
             ok = false;
             break;
         }
-        float2 h = to_cbf16(h_raw);
-        float2 y = to_cbf16(y_raw);
-        float h_norm = h.x * h.x + h.y * h.y;
+        float2 h_f = to_cbf16(h_raw);
+        float2 y_f = to_cbf16(y_raw);
+        double hx = (double)h_f.x, hy = (double)h_f.y;
+        double yx = (double)y_f.x, yy = (double)y_f.y;
+        double h_norm = hx * hx + hy * hy;
         ch_mod_sq += h_norm;
         nvar_acc += h_norm * nv_p;
-        float2 prod = cmul_conj(y, h);
-        re_out.x += prod.x;
-        re_out.y += prod.y;
+        re_x += yx * hx + yy * hy;
+        re_y += yy * hx - yx * hy;
     }
 
-    float d_pinv = tx_scaling * ch_mod_sq;
-    if (ok && isfinite(d_pinv) && d_pinv > 0.0f) {
-        float d_rcp = 1.0f / d_pinv;
-        out_sym[idx] = make_float2(re_out.x * d_rcp, re_out.y * d_rcp);
-        float nv_out = nvar_acc * d_rcp * d_rcp;
+    double d_pinv = tx_scaling * ch_mod_sq;
+    if (ok && isfinite(d_pinv) && d_pinv > 0.0) {
+        double d_rcp = 1.0 / d_pinv;
+        out_sym[idx] = make_float2((float)(re_x * d_rcp), (float)(re_y * d_rcp));
+        float nv_out = (float)(nvar_acc * d_rcp * d_rcp);
         out_nv[idx] = isfinite(nv_out) ? nv_out : CUDART_INF_F;
     } else {
         out_sym[idx] = make_float2(0.0f, 0.0f);
@@ -83,89 +85,106 @@ extern "C" __global__ void eq_2xn_kernel(
     float* __restrict__ out_nv,
     int nof_ports,
     int nof_re,
-    float tx_scaling
+    double tx_scaling
 ) {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (idx >= nof_re) return;
 
     bool ok = true;
-    float2 h0_arr[4];
-    float2 h1_arr[4];
-    float nv_arr[4];
+    double2 h0_arr[4];
+    double2 h1_arr[4];
+    double nv_arr[4];
 
-    float h0_norm_sq = 0.0f;
-    float h1_norm_sq = 0.0f;
-    float2 xi = make_float2(0.0f, 0.0f);
-    float2 m0 = make_float2(0.0f, 0.0f);
-    float2 m1 = make_float2(0.0f, 0.0f);
+    double h0_norm_sq = 0.0;
+    double h1_norm_sq = 0.0;
+    double xi_x = 0.0, xi_y = 0.0;
+    double m0_x = 0.0, m0_y = 0.0;
+    double m1_x = 0.0, m1_y = 0.0;
 
     for (int p = 0; p < nof_ports; ++p) {
-        float nv_p = nvar[p];
+        double nv_p = (double)nvar[p];
         float2 h0_raw = ch[(p * 2 + 0) * nof_re + idx];
         float2 h1_raw = ch[(p * 2 + 1) * nof_re + idx];
         float2 y_raw = rx[p * nof_re + idx];
-        if (!(isfinite(nv_p) && nv_p > 0.0f &&
+        if (!(isfinite(nv_p) && nv_p > 0.0 &&
               isfinite(h0_raw.x) && isfinite(h0_raw.y) &&
               isfinite(h1_raw.x) && isfinite(h1_raw.y))) {
             ok = false;
             break;
         }
-        float2 h0 = to_cbf16(h0_raw);
-        float2 h1 = to_cbf16(h1_raw);
-        float2 y = to_cbf16(y_raw);
-        h0_arr[p] = h0;
-        h1_arr[p] = h1;
+        float2 h0_f = to_cbf16(h0_raw);
+        float2 h1_f = to_cbf16(h1_raw);
+        float2 y_f = to_cbf16(y_raw);
+
+        double h0x = (double)h0_f.x, h0y = (double)h0_f.y;
+        double h1x = (double)h1_f.x, h1y = (double)h1_f.y;
+        double yx = (double)y_f.x, yy = (double)y_f.y;
+
+        h0_arr[p] = make_double2(h0x, h0y);
+        h1_arr[p] = make_double2(h1x, h1y);
         nv_arr[p] = nv_p;
 
-        h0_norm_sq += h0.x * h0.x + h0.y * h0.y;
-        h1_norm_sq += h1.x * h1.x + h1.y * h1.y;
+        h0_norm_sq += h0x * h0x + h0y * h0y;
+        h1_norm_sq += h1x * h1x + h1y * h1y;
 
-        // xi += conj(h0) * h1 = h1 * conj(h0)
-        float2 x_p = cmul_conj(h1, h0);
-        xi.x += x_p.x;
-        xi.y += x_p.y;
+        // xi += conj(h0) * h1
+        xi_x += h0x * h1x + h0y * h1y;
+        xi_y += h0x * h1y - h0y * h1x;
 
-        float2 m0_p = cmul_conj(y, h0);
-        m0.x += m0_p.x;
-        m0.y += m0_p.y;
+        // m0 += conj(h0) * y
+        m0_x += h0x * yx + h0y * yy;
+        m0_y += h0x * yy - h0y * yx;
 
-        float2 m1_p = cmul_conj(y, h1);
-        m1.x += m1_p.x;
-        m1.y += m1_p.y;
+        // m1 += conj(h1) * y
+        m1_x += h1x * yx + h1y * yy;
+        m1_y += h1x * yy - h1y * yx;
     }
 
-    float xi_mod_sq = xi.x * xi.x + xi.y * xi.y;
-    float d_pinv = tx_scaling * (h0_norm_sq * h1_norm_sq - xi_mod_sq);
+    double xi_mod_sq = xi_x * xi_x + xi_y * xi_y;
+    double d_pinv = tx_scaling * (h0_norm_sq * h1_norm_sq - xi_mod_sq);
 
-    if (ok && isfinite(d_pinv) && d_pinv > 0.0f) {
-        float d_rcp = 1.0f / d_pinv;
-        float2 xi_m1 = cmul(xi, m1);
-        float2 s0 = make_float2((h1_norm_sq * m0.x - xi_m1.x) * d_rcp,
-                                (h1_norm_sq * m0.y - xi_m1.y) * d_rcp);
-        float2 xi_conj = make_float2(xi.x, -xi.y);
-        float2 xic_m0 = cmul(xi_conj, m0);
-        float2 s1 = make_float2((h0_norm_sq * m1.x - xic_m0.x) * d_rcp,
-                                (h0_norm_sq * m1.y - xic_m0.y) * d_rcp);
+    if (ok && isfinite(d_pinv) && d_pinv > 0.0) {
+        double d_rcp = 1.0 / d_pinv;
 
-        float nv0 = 0.0f;
-        float nv1 = 0.0f;
+        // xi * m1
+        double xm1_x = xi_x * m1_x - xi_y * m1_y;
+        double xm1_y = xi_x * m1_y + xi_y * m1_x;
+        double s0_x = (h1_norm_sq * m0_x - xm1_x) * d_rcp;
+        double s0_y = (h1_norm_sq * m0_y - xm1_y) * d_rcp;
+
+        // conj(xi) * m0
+        double xic_x = xi_x, xic_y = -xi_y;
+        double xcm0_x = xic_x * m0_x - xic_y * m0_y;
+        double xcm0_y = xic_x * m0_y + xic_y * m0_x;
+        double s1_x = (h0_norm_sq * m1_x - xcm0_x) * d_rcp;
+        double s1_y = (h0_norm_sq * m1_y - xcm0_y) * d_rcp;
+
+        double nv0 = 0.0;
+        double nv1 = 0.0;
         for (int p = 0; p < nof_ports; ++p) {
-            float2 ch0 = make_float2(h0_arr[p].x, -h0_arr[p].y);
-            float2 ch1 = make_float2(h1_arr[p].x, -h1_arr[p].y);
-            float2 xi_ch1 = cmul(xi, ch1);
-            float2 w0 = make_float2((h1_norm_sq * ch0.x - xi_ch1.x) * d_rcp,
-                                    (h1_norm_sq * ch0.y - xi_ch1.y) * d_rcp);
-            float2 xic_ch0 = cmul(xi_conj, ch0);
-            float2 w1 = make_float2((h0_norm_sq * ch1.x - xic_ch0.x) * d_rcp,
-                                    (h0_norm_sq * ch1.y - xic_ch0.y) * d_rcp);
-            nv0 += (w0.x * w0.x + w0.y * w0.y) * nv_arr[p];
-            nv1 += (w1.x * w1.x + w1.y * w1.y) * nv_arr[p];
+            double ch0x = h0_arr[p].x, ch0y = -h0_arr[p].y;
+            double ch1x = h1_arr[p].x, ch1y = -h1_arr[p].y;
+
+            double xch1_x = xi_x * ch1x - xi_y * ch1y;
+            double xch1_y = xi_x * ch1y + xi_y * ch1x;
+            double w0x = (h1_norm_sq * ch0x - xch1_x) * d_rcp;
+            double w0y = (h1_norm_sq * ch0y - xch1_y) * d_rcp;
+
+            double xch0_x = xic_x * ch0x - xic_y * ch0y;
+            double xch0_y = xic_x * ch0y + xic_y * ch0x;
+            double w1x = (h0_norm_sq * ch1x - xch0_x) * d_rcp;
+            double w1y = (h0_norm_sq * ch1y - xch0_y) * d_rcp;
+
+            nv0 += (w0x * w0x + w0y * w0y) * nv_arr[p];
+            nv1 += (w1x * w1x + w1y * w1y) * nv_arr[p];
         }
 
-        out_sym[idx] = s0;
-        out_sym[nof_re + idx] = s1;
-        out_nv[idx] = isfinite(nv0) ? nv0 : CUDART_INF_F;
-        out_nv[nof_re + idx] = isfinite(nv1) ? nv1 : CUDART_INF_F;
+        out_sym[idx] = make_float2((float)s0_x, (float)s0_y);
+        out_sym[nof_re + idx] = make_float2((float)s1_x, (float)s1_y);
+        float nv0_f = (float)nv0;
+        float nv1_f = (float)nv1;
+        out_nv[idx] = isfinite(nv0_f) ? nv0_f : CUDART_INF_F;
+        out_nv[nof_re + idx] = isfinite(nv1_f) ? nv1_f : CUDART_INF_F;
     } else {
         out_sym[idx] = make_float2(0.0f, 0.0f);
         out_sym[nof_re + idx] = make_float2(0.0f, 0.0f);
@@ -362,7 +381,7 @@ def equalize_1xn_gpu(rx_2d, ch_3d, nvar_arr, tx_scaling: float):
     blocks = (nof_re + threads - 1) // threads
     _get_kernel("eq_1xn_kernel")(
         (blocks,), (threads,),
-        (rx_c, ch_c, nv_c, out_sym, out_nv, nof_ports, nof_re, xp.float32(tx_scaling)),
+        (rx_c, ch_c, nv_c, out_sym, out_nv, nof_ports, nof_re, xp.float64(tx_scaling)),
     )
     return out_sym, out_nv
 
@@ -381,7 +400,7 @@ def equalize_2xn_gpu(rx_2d, ch_3d, nvar_arr, tx_scaling: float):
     blocks = (nof_re + threads - 1) // threads
     _get_kernel("eq_2xn_kernel")(
         (blocks,), (threads,),
-        (rx_c, ch_c, nv_c, out_sym, out_nv, nof_ports, nof_re, xp.float32(tx_scaling)),
+        (rx_c, ch_c, nv_c, out_sym, out_nv, nof_ports, nof_re, xp.float64(tx_scaling)),
     )
     return out_sym, out_nv
 

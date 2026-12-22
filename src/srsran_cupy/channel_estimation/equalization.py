@@ -15,7 +15,7 @@ import math
 import time
 from typing import Any, Dict, Optional, Tuple, Union
 
-from ..common.backend import xp
+from ..common.backend import GPU, xp
 
 
 class DetectionAlgorithm(Enum):
@@ -168,6 +168,10 @@ class _BaseEqualizer:
         algorithm_name: str,
     ) -> Tuple[Any, Any]:
         """全向量化单层 1xN (SISO / SIMO) 匹配滤波均衡。"""
+        if GPU:
+            from . import _cuda
+            return _cuda.equalize_1xn_gpu(rx_2d, ch_3d, nvar_arr, float(self.config.tx_scaling))
+
         _, nof_re = rx_2d.shape
         tx_scaling = float(self.config.tx_scaling)
 
@@ -259,6 +263,10 @@ class ZFDetector(_BaseEqualizer):
         nvar_arr: Any,
     ) -> Tuple[Any, Any]:
         """全向量化双层 2xN (2x2 / 2x4) ZF 解析伪逆均衡（支持逐端口不等噪声方差）。"""
+        if GPU:
+            from . import _cuda
+            return _cuda.equalize_2xn_gpu(rx_2d, ch_3d, nvar_arr, float(self.config.tx_scaling))
+
         _, nof_re = rx_2d.shape
         tx_scaling = float(self.config.tx_scaling)
 

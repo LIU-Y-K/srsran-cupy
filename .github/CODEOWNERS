@@ -1,5 +1,5 @@
 # Code Owners — 模块自治与跨模块审阅路由
-# 4、7 号待确认有写权限的负责人；公共编码通用规则放在 LDPC 子包规则之前。
+# 7 号待补充归属条目与写权限负责人；公共编码通用规则放在 LDPC 子包规则之前。
 
 # 公共基础设施、CI、RFC 与项目文档（核心维护者共管）
 /AGENTS.md                               @Triwalt @Leinno2
@@ -45,6 +45,17 @@
 /tests/vectors/modulation/                @Leinno2 @Triwalt
 /tests/vectors/modulation.json            @Leinno2 @Triwalt
 /docs/modules/modulation.md               @Leinno2 @Triwalt
+
+# Group 4: @zhubenben-piggy（#6）
+/src/srsran_cupy/sequences/               @Leinno2 @Triwalt
+/tests/sequences/                         @Leinno2 @Triwalt
+/tests/vectors/sequences/                 @Leinno2 @Triwalt
+/tests/vectors/sequences.json             @Leinno2 @Triwalt
+/docs/modules/sequences.md                @Leinno2 @Triwalt
+/docs/modules/sequences/                  @Leinno2 @Triwalt
+/bench/sequences/                         @Leinno2 @Triwalt
+/tools/adapters/sequences.py              @Leinno2 @Triwalt
+/tools/coverage/sequences-*.json          @Leinno2 @Triwalt
 
 # Group 5: @LIU-Y-K（#7）
 /src/srsran_cupy/channel_estimation/      @Leinno2 @Triwalt

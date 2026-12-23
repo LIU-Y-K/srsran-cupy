@@ -27,6 +27,39 @@ def _array(value, shape, dtype, name):
     return value
 
 
+def _dc_pilot_input(grid, cfg, plan, pilots, received):
+    """给双层上行估计器补齐落在 DC 上的 Type 1 导频，保留原始网格。"""
+    dc = cfg.dc_position
+    if dc is None:
+        return grid, None
+    first = 12 * (cfg.bwp_start_rb + cfg.rb_start)
+    offset = dc - first
+    if not 0 <= offset < 12 * cfg.rb_count or offset % 2:
+        return grid, None
+
+    # 相邻导频的第二层 OCC 符号相反，隔两个导频才是相同的层组合。
+    # 用第一层参考去除序列相位，按接收端口和 OFDM 符号分别插值。
+    _, count, width = pilots.shape
+    index = offset // 2
+    samples = received.reshape(2, count, width)
+    reference = pilots[0]
+
+    def project(j):
+        return samples[:, :, j] / reference[:, j]
+
+    if index < 2:
+        value = project(index + 2)
+    elif index + 2 >= width:
+        value = project(index - 2)
+    else:
+        value = (project(index - 2) + project(index + 2)) * xp.float32(.5)
+    replacement = value * reference[:, index]
+    estimate_grid = grid.copy()
+    symbols = plan.dmrs_l.reshape(count, width)[:, 0]
+    estimate_grid[:, symbols, dc] = replacement
+    return estimate_grid, replacement
+
+
 def receive(grid, cfg, *, effective=None, noise_floor=0.125, port_variance=None, uplink=False):
     """Decode a two-Rx/two-layer type-1 ports-0/1 grid.
 
@@ -88,13 +121,20 @@ def receive(grid, cfg, *, effective=None, noise_floor=0.125, port_variance=None,
             rb_count=cfg['rb_count'], bwp_start_rb=cfg['bwp_start_rb'],
             start_symbol=cfg['start_symbol'], nof_symbols=cfg['nof_symbols'],
             dmrs_symbols=tuple(cfg['dmrs_symbols']), noise_floor=noise_floor)
-        if not bool(xp.any(grid[:, plan.dmrs_l, plan.dmrs_k[0]])):
+        received = grid[:, plan.dmrs_l, plan.dmrs_k[0]]
+        estimate_grid, replacement = grid, None
+        if uplink:
+            estimate_grid, replacement = _dc_pilot_input(grid, actual, plan, pilots, received)
+        usable = (received if replacement is None else
+                  estimate_grid[:, plan.dmrs_l, plan.dmrs_k[0]])
+        if not bool(xp.any(usable)):
             raise ValueError('missing DMRS energy')
-        estimate = channel_estimation.estimate_channel(grid, pilots, config)
+        estimate = channel_estimation.estimate_channel(estimate_grid, pilots, config)
         channel, noise = estimate.channel_estimates, estimate.noise_variances
         front = dict(dmrs_reference=pilots, dmrs_l=plan.dmrs_l, dmrs_k=plan.dmrs_k,
-                     dmrs_received=grid[:, plan.dmrs_l, plan.dmrs_k[0]],
-                     cfo_normalized=estimate.cfo_normalized)
+                     dmrs_received=received, cfo_normalized=estimate.cfo_normalized)
+        if replacement is not None:
+            front['dc_dmrs_replacement'] = replacement
         mode = 'DMRS estimated effective channel'
     _array(channel, (2, 2, *shape[1:]), xp.complex64, 'channel estimate')
     _array(noise, (2,), xp.float32, 'port noise')
@@ -135,6 +175,7 @@ def receive(grid, cfg, *, effective=None, noise_floor=0.125, port_variance=None,
         stages.update(control)
         diagnostics.update(tpmi=cfg['tpmi'], rx_ports=[0, 1], dmrs_ports=[0, 1],
                            dc_position=actual.dc_position, dmrs_boost_db=3.,
+                           dc_dmrs_interpolated='dc_dmrs_replacement' in front,
                            G_total=plan.total_bits, G_ulsch=plan.total_bits)
         return ul.PuschResult(tb, bool(ok), **control, status=status, stages=stages,
                               diagnostics=diagnostics)

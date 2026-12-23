@@ -162,5 +162,13 @@ python -I -B tests/channel_processors/test_dual_link.py
   均按 RE 优先、层次之展开。每 RE 的 data_llr 依次是层 0 I/Q、层 1 I/Q。
   UL0 双层 G=7488，DC 3068 占 13 个数据 RE，52 个 LLR 清零且方差为正无穷。
   UCI 返回三个空 uint8 数组及 unknown 状态。双层 diagnostics 直接提供 G 和 channel_mode。
+- 若双层上行的 DC 落在 Type 1 导频上，估计器输入单独补点，避免 DC 干扰进入信道与噪声估计。
+  对每个接收端口、每个 DMRS 符号，先除去第一层参考，再取左右相隔 4 个子载波、
+  FD-OCC 同号的导频均值，最后乘回目标位置的第一层参考。边缘只有一侧可用时取该侧。
+  这一步假设局部频响平滑。原始 input_grid、dmrs_received 保持不变。
+  diagnostics.dc_dmrs_interpolated 为真时，阶段 dc_dmrs_replacement 保存
+  complex64[接收端口,DMRS 符号] 补点值。若去掉 DC 后导频全无能量，接收端拒绝该输入。
+- 运行 `python -I -B tests/channel_processors/test_dual_link.py` 可复核 DC 干扰、
+  两端口噪声不等和双层闭环。测试用双精度逆矩阵逐 RE 校验 ZF 输出符号及两层方差的顺序。
 - 自建时域测试使用种子 2401、2402，单位阵与上述 H，每方向独立验证。
   不涵盖双层 MMSE、实采、Orin 时延或射频同步。

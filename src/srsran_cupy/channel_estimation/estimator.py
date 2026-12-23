@@ -59,6 +59,7 @@ class ChannelEstimateResult:
 _EPOCHS_CACHE = {}
 _COEF_CACHE = {}
 _PK_CACHE = {}
+_PL_CACHE = {}
 
 
 def _dev_id() -> int:
@@ -106,6 +107,18 @@ def _pilot_subcarriers(k0: int, width: int) -> Any:
     pk = xp.arange(k0, k0 + width * 2, 2, dtype=xp.int32)
     _PK_CACHE[key] = pk
     return pk
+
+
+def _dmrs_symbol_indices(dmrs_symbols: Sequence[int]) -> Any:
+    """按设备缓存 DMRS 符号索引，避免每次调用重复 H2D 上传。"""
+    syms = tuple(int(s) for s in dmrs_symbols)
+    key = (_dev_id(), syms)
+    cached = _PL_CACHE.get(key)
+    if cached is not None:
+        return cached
+    pl = xp.asarray(syms, dtype=xp.int32)
+    _PL_CACHE[key] = pl
+    return pl
 
 
 def _virtual_edge(edge: Any, at_start: bool) -> Any:
@@ -198,21 +211,38 @@ def estimate_channel(
         pk = _pilot_subcarriers(k0, width)
     else:
         pk = xp.asarray(dmrs_subcarriers, dtype=xp.int32)
-    pl = xp.asarray(cfg.dmrs_symbols, dtype=xp.int32)
+    pl = _dmrs_symbol_indices(cfg.dmrs_symbols)
+    epochs = _symbol_epochs(cfg.numerology, n_sym)
+
+    if nof_layers == 2 and width % 2 != 0:
+        raise ValueError("2 层 FD-OCC DMRS 子载波数必须为偶数")
+
+    l0, l1 = cfg.start_symbol, cfg.start_symbol + cfg.nof_symbols
+    if GPU:
+        from . import _cuda
+        ls, cfo = _cuda.ls_and_cfo_gpu(grid, p_arr, pl, pk, epochs)
+        filtered = _smooth_frequency(ls, cfg.rb_count)
+        noise_vars = _cuda.noise_estimate_gpu(
+            grid, filtered, p_arr, cfo, pl, pk, epochs, cfg.noise_floor
+        )
+        h_full = _cuda.interp_and_expand_gpu(
+            filtered, epochs, cfo, n_sym, n_sc, l0, l1 - l0, k0, cfg.enable_cbf16
+        )
+        return ChannelEstimateResult(
+            channel_estimates=h_full,
+            noise_variances=noise_vars,
+            cfo_normalized=cfo,
+        )
 
     # 提取 DMRS 位置接收符号: [Rx, M, W]
     received = grid[:, pl[:, None], pk[None, :]]
     pilot_energy = p_arr.real * p_arr.real + p_arr.imag * p_arr.imag  # [L, M, W]
-
-    epochs = _symbol_epochs(cfg.numerology, n_sym)
     dmrs_epochs = epochs[pl]
 
     # 1. LS 信道估计（单层直接相除；双层利用相邻一对 RE 的 FD-OCC 正交解复用）
     if nof_layers == 1:
         products = received[:, None, :, :] * xp.conj(p_arr[None, :, :, :]) / pilot_energy[None, :, :, :]
     else:
-        if width % 2 != 0:
-            raise ValueError("2 层 FD-OCC DMRS 子载波数必须为偶数")
         raw_prod = received[:, None, :, :] * xp.conj(p_arr[None, :, :, :]) / pilot_energy[None, :, :, :]
         pair_avg = xp.float32(0.5) * (raw_prod[..., 0::2] + raw_prod[..., 1::2])
         # 复原到全部导频子载波位置（同一 CDM 对内共享解复用结果）
@@ -246,27 +276,20 @@ def estimate_channel(
     ).astype(xp.float32)
 
     # 5-6. 频域线性插值、cbf16 对齐与时域 CFO 相位旋转扩展到 [Rx, L, S, K]
-    l0, l1 = cfg.start_symbol, cfg.start_symbol + cfg.nof_symbols
-    if GPU:
-        from . import _cuda
-        h_full = _cuda.interp_and_expand_gpu(
-            filtered, epochs, cfo, n_sym, n_sc, l0, l1 - l0, k0, cfg.enable_cbf16
-        )
-    else:
-        freq = xp.empty((nof_rx_ports, nof_layers, width * 2), dtype=xp.complex64)
-        freq[:, :, ::2] = filtered
-        freq[:, :, 1:-1:2] = filtered[:, :, :-1] + (filtered[:, :, 1:] - filtered[:, :, :-1]) * xp.float32(0.5)
-        freq[:, :, -1] = filtered[:, :, -1]
+    freq = xp.empty((nof_rx_ports, nof_layers, width * 2), dtype=xp.complex64)
+    freq[:, :, ::2] = filtered
+    freq[:, :, 1:-1:2] = filtered[:, :, :-1] + (filtered[:, :, 1:] - filtered[:, :, :-1]) * xp.float32(0.5)
+    freq[:, :, -1] = filtered[:, :, -1]
 
-        base = apply_cbf16(freq) if cfg.enable_cbf16 else freq
+    base = apply_cbf16(freq) if cfg.enable_cbf16 else freq
 
-        h_full = xp.zeros((nof_rx_ports, nof_layers, n_sym, n_sc), dtype=xp.complex64)
-        time_rot = xp.exp(
-            xp.complex64(2j * math.pi) * epochs[None, None, l0:l1] * cfo[:, :, None]
-        ).astype(xp.complex64)  # [Rx, L, S_alloc]
+    h_full = xp.zeros((nof_rx_ports, nof_layers, n_sym, n_sc), dtype=xp.complex64)
+    time_rot = xp.exp(
+        xp.complex64(2j * math.pi) * epochs[None, None, l0:l1] * cfo[:, :, None]
+    ).astype(xp.complex64)  # [Rx, L, S_alloc]
 
-        h_alloc = time_rot[:, :, :, None] * base[:, :, None, :]
-        h_full[:, :, l0:l1, k0 : k0 + width * 2] = apply_cbf16(h_alloc) if cfg.enable_cbf16 else h_alloc
+    h_alloc = time_rot[:, :, :, None] * base[:, :, None, :]
+    h_full[:, :, l0:l1, k0 : k0 + width * 2] = apply_cbf16(h_alloc) if cfg.enable_cbf16 else h_alloc
 
     return ChannelEstimateResult(
         channel_estimates=h_full,

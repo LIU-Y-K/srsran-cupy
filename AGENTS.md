@@ -67,7 +67,7 @@ SRSRAN_CUPY_BACKEND=cupy python -I -B tests/lower_phy/test_ofdm.py
 
 ## 4. 关键目录与参考文档
 
-- `rfcs/`：公共接口（`0001`）、分层 CI（`0002`）、模块规范样板（`0003`、`0004`）。
+- `rfcs/`：公共接口（`0001`）、分层 CI（`0002`）、模块规范（`0003`、`0004`）、全公共模块端到端验收（`0005`）、统一时域信道仿真（`0006`）、端到端通信性能与实时性 Benchmark（`0007`）。
 - `src/srsran_cupy/`：各物理层模块实现（`common/`、`lower_phy/`、`channel_processors/` 等）。
 - `tests/`：各模块测试与 `tests/vectors/` 溯源向量清单。
 - `.github/CODEOWNERS`：各目录代码责任人与审阅路由。

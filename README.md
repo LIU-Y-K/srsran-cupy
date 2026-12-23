@@ -37,12 +37,11 @@ SRSRAN_CUPY_BACKEND=cupy python -B tools/orin_ci.py --pytest cupy
 | group8 | `precoding` | [层映射、预编码与码本](docs/modules/precoding.md) |
 | group9 | `channel_processors` | [共享信道处理器及离线对端](docs/modules/channel_processors.md) |
 
-6 号 LDPC 通过独立 PR 注册为 `group6`，共享 7 号公共 CRC，并通过
-`SRSRAN_CUPY_BACKEND` 提供 NumPy/CuPy 双后端。
+2–9 号（`group2`–`group9`）均已通过 `tools/modules.json` 正式注册并接入统一测试与双端计时，通过 `SRSRAN_CUPY_BACKEND` 提供 NumPy/CuPy 双后端（其中 `group6` 共享 `group7` 公共 CRC，`group9` 负责跨模块处理器装配）。
 
 ## 维护与复现
 
-1 号负责首次集中迁移、公共接口、验收框架和资源协调。算法及原测试归原作者，作者复核后接管所属模块。新增模块时参照[注册及验收流程](tools/README.md)和 [4 号接入范例](docs/srsran-cupy标准模块接入范例-4号序列与DMRS.md)。
+1 号负责公共接口、验收框架、跨模块联调和资源协调。各模块算法与测试归对应负责人维护。维护与复现流程参照[统一测试与 C++ 说明](tools/README.md)与 [RFC 目录](rfcs/README.md)；模块扩展接入可参考 [4 号接入范例](docs/srsran-cupy标准模块接入范例-4号序列与DMRS.md)。
 
 [交付规范 v0.7](docs/srsran-cupy项目结构与交付规范-v0.7.md) · [贡献流程](CONTRIBUTING.md) · [分工与链路](docs/architecture-and-roadmap.md) · [RFC](rfcs/README.md) · [统一测试与 C++](tools/README.md) · [迁移复核](docs/migration.md)
 

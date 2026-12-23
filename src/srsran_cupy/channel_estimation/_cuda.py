@@ -353,6 +353,201 @@ extern "C" __global__ void interp_expand_kernel(
 
     h_full[((row * n_sym + l_abs) * n_sc) + (k0 + k_rel)] = out_val;
 }
+
+__device__ inline float2 load_ls_prod(
+    const float2* __restrict__ grid,
+    const float2* __restrict__ pilots,
+    const int* __restrict__ pl,
+    const int* __restrict__ pk,
+    int rx,
+    int layer,
+    int m,
+    int w,
+    int nof_layers,
+    int n_sym,
+    int n_sc,
+    int count,
+    int width
+) {
+    int sym = pl[m];
+    int row_off = (rx * n_sym + sym) * n_sc;
+    int p_base = (layer * count + m) * width;
+    if (nof_layers == 1) {
+        float2 y = grid[row_off + pk[w]];
+        float2 p = pilots[p_base + w];
+        float pe = p.x * p.x + p.y * p.y;
+        float2 prod = cmul_conj(y, p);
+        return make_float2(prod.x / pe, prod.y / pe);
+    } else {
+        int w0 = w & ~1;
+        int w1 = w0 + 1;
+        float2 y0 = grid[row_off + pk[w0]];
+        float2 p0 = pilots[p_base + w0];
+        float pe0 = p0.x * p0.x + p0.y * p0.y;
+        float2 pr0 = cmul_conj(y0, p0);
+
+        float2 y1 = grid[row_off + pk[w1]];
+        float2 p1 = pilots[p_base + w1];
+        float pe1 = p1.x * p1.x + p1.y * p1.y;
+        float2 pr1 = cmul_conj(y1, p1);
+
+        return make_float2(0.5f * (pr0.x / pe0 + pr1.x / pe1),
+                           0.5f * (pr0.y / pe0 + pr1.y / pe1));
+    }
+}
+
+extern "C" __global__ void ls_cfo_kernel(
+    const float2* __restrict__ grid,
+    const float2* __restrict__ pilots,
+    const int* __restrict__ pl,
+    const int* __restrict__ pk,
+    const float* __restrict__ epochs,
+    float2* __restrict__ ls,
+    float* __restrict__ cfo,
+    int nof_layers,
+    int n_sym,
+    int n_sc,
+    int count,
+    int width
+) {
+    int row = blockIdx.x;
+    int rx = row / nof_layers;
+    int layer = row % nof_layers;
+    int tid = threadIdx.x;
+
+    __shared__ float s_re[128];
+    __shared__ float s_im[128];
+    __shared__ float s_cfo;
+
+    if (count > 1) {
+        float cr = 0.0f;
+        float ci = 0.0f;
+        for (int w = tid; w < width; w += 128) {
+            float2 p0 = load_ls_prod(grid, pilots, pl, pk, rx, layer, 0, w, nof_layers, n_sym, n_sc, count, width);
+            float2 p1 = load_ls_prod(grid, pilots, pl, pk, rx, layer, 1, w, nof_layers, n_sym, n_sc, count, width);
+            float2 corr = cmul_conj(p1, p0);
+            cr += corr.x;
+            ci += corr.y;
+        }
+        s_re[tid] = cr;
+        s_im[tid] = ci;
+        __syncthreads();
+        for (int stride = 64; stride > 0; stride >>= 1) {
+            if (tid < stride) {
+                s_re[tid] += s_re[tid + stride];
+                s_im[tid] += s_im[tid + stride];
+            }
+            __syncthreads();
+        }
+        if (tid == 0) {
+            float phase = atan2f(s_im[0], s_re[0]);
+            float dt = epochs[pl[1]] - epochs[pl[0]];
+            s_cfo = phase / (2.0f * CUDART_PI_F * dt);
+            cfo[row] = s_cfo;
+        }
+    } else {
+        if (tid == 0) {
+            s_cfo = 0.0f;
+            cfo[row] = 0.0f;
+        }
+    }
+    __syncthreads();
+
+    float inv_count = 1.0f / (float)count;
+    float local_cfo = s_cfo;
+    for (int w = tid; w < width; w += 128) {
+        float2 acc = make_float2(0.0f, 0.0f);
+        for (int m = 0; m < count; ++m) {
+            float2 pr = load_ls_prod(grid, pilots, pl, pk, rx, layer, m, w, nof_layers, n_sym, n_sc, count, width);
+            float angle = -2.0f * CUDART_PI_F * epochs[pl[m]] * local_cfo;
+            float2 rot = make_float2(cosf(angle), sinf(angle));
+            float2 v = cmul(pr, rot);
+            acc.x += v.x;
+            acc.y += v.y;
+        }
+        ls[row * width + w] = make_float2(acc.x * inv_count, acc.y * inv_count);
+    }
+}
+
+extern "C" __global__ void noise_est_kernel(
+    const float2* __restrict__ grid,
+    const float2* __restrict__ filtered,
+    const float2* __restrict__ pilots,
+    const float* __restrict__ cfo,
+    const int* __restrict__ pl,
+    const int* __restrict__ pk,
+    const float* __restrict__ epochs,
+    float* __restrict__ noise_vars,
+    int nof_layers,
+    int n_sym,
+    int n_sc,
+    int count,
+    int width,
+    float noise_floor
+) {
+    int rx = blockIdx.x;
+    int tid = threadIdx.x;
+
+    __shared__ float s_res[128];
+    __shared__ float s_h2[128];
+    __shared__ float s_pe[128];
+
+    float local_res = 0.0f;
+    float local_h2 = 0.0f;
+    float local_pe = 0.0f;
+
+    for (int w = tid; w < width; w += 128) {
+        for (int l = 0; l < nof_layers; ++l) {
+            float2 h = filtered[(rx * nof_layers + l) * width + w];
+            local_h2 += h.x * h.x + h.y * h.y;
+        }
+        for (int m = 0; m < count; ++m) {
+            int sym = pl[m];
+            float t_ep = epochs[sym];
+            float2 y = grid[(rx * n_sym + sym) * n_sc + pk[w]];
+            float2 pred = make_float2(0.0f, 0.0f);
+            for (int l = 0; l < nof_layers; ++l) {
+                int row = rx * nof_layers + l;
+                float2 h = filtered[row * width + w];
+                float2 p = pilots[(l * count + m) * width + w];
+                local_pe += p.x * p.x + p.y * p.y;
+                float angle = 2.0f * CUDART_PI_F * t_ep * cfo[row];
+                float2 rot_conj = make_float2(cosf(angle), sinf(angle));
+                float2 hp = cmul(h, p);
+                float2 pr = cmul(hp, rot_conj);
+                pred.x += pr.x;
+                pred.y += pr.y;
+            }
+            float rx_diff = y.x - pred.x;
+            float ry_diff = y.y - pred.y;
+            local_res += rx_diff * rx_diff + ry_diff * ry_diff;
+        }
+    }
+
+    s_res[tid] = local_res;
+    s_h2[tid] = local_h2;
+    s_pe[tid] = local_pe;
+    __syncthreads();
+
+    for (int stride = 64; stride > 0; stride >>= 1) {
+        if (tid < stride) {
+            s_res[tid] += s_res[tid + stride];
+            s_h2[tid] += s_h2[tid + stride];
+            s_pe[tid] += s_pe[tid + stride];
+        }
+        __syncthreads();
+    }
+
+    if (tid == 0) {
+        int dof = count * width - nof_layers;
+        if (dof < 1) dof = 1;
+        float raw_noise = s_res[0] / (float)dof;
+        float mean_h2_sum = s_h2[0] / (float)width;
+        float mean_pe = s_pe[0] / (float)(nof_layers * count * width);
+        float rsrp = mean_h2_sum * mean_pe;
+        noise_vars[rx] = fmaxf(fmaxf(raw_noise, rsrp * 1.0e-10f), noise_floor);
+    }
+}
 '''
 
 _KERNELS = {}
@@ -450,3 +645,40 @@ def interp_and_expand_gpu(filtered, epochs, cfo, n_sym: int, n_sc: int, l0: int,
         (filt_2d, epochs, cfo_1d, h_full, rows, width, n_sym, n_sc, l0, s_alloc, k0, 1 if enable_cbf16 else 0),
     )
     return h_full
+
+
+def ls_and_cfo_gpu(grid, pilots, pl, pk, epochs):
+    """单次 GPU kernel 完成 DMRS 提取、LS/FD-OCC 解复用、CFO 估计与相位旋转平均。"""
+    nof_rx, n_sym, n_sc = grid.shape
+    nof_layers, count, width = pilots.shape
+    rows = nof_rx * nof_layers
+
+    grid_c = xp.ascontiguousarray(grid, dtype=xp.complex64)
+    pilots_c = xp.ascontiguousarray(pilots, dtype=xp.complex64)
+    ls = xp.empty((nof_rx, nof_layers, width), dtype=xp.complex64)
+    cfo = xp.empty((nof_rx, nof_layers), dtype=xp.float32)
+
+    _get_kernel("ls_cfo_kernel")(
+        (rows,), (128,),
+        (grid_c, pilots_c, pl, pk, epochs, ls, cfo, nof_layers, n_sym, n_sc, count, width),
+    )
+    return ls, cfo
+
+
+def noise_estimate_gpu(grid, filtered, pilots, cfo, pl, pk, epochs, noise_floor: float):
+    """单次 GPU kernel 完成多流重构残差噪声方差估计与 RSRP 下限保护。"""
+    nof_rx, n_sym, n_sc = grid.shape
+    nof_layers, count, width = pilots.shape
+
+    grid_c = xp.ascontiguousarray(grid, dtype=xp.complex64)
+    filt_c = xp.ascontiguousarray(filtered, dtype=xp.complex64)
+    pilots_c = xp.ascontiguousarray(pilots, dtype=xp.complex64)
+    cfo_c = xp.ascontiguousarray(cfo, dtype=xp.float32)
+    noise_vars = xp.empty((nof_rx,), dtype=xp.float32)
+
+    _get_kernel("noise_est_kernel")(
+        (nof_rx,), (128,),
+        (grid_c, filt_c, pilots_c, cfo_c, pl, pk, epochs, noise_vars,
+         nof_layers, n_sym, n_sc, count, width, xp.float32(noise_floor)),
+    )
+    return noise_vars

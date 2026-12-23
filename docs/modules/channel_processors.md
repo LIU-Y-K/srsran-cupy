@@ -172,3 +172,39 @@ python -I -B tests/channel_processors/test_dual_link.py
   两端口噪声不等和双层闭环。测试用双精度逆矩阵逐 RE 校验 ZF 输出符号及两层方差的顺序。
 - 自建时域测试使用种子 2401、2402，单位阵与上述 H，每方向独立验证。
   不涵盖双层 MMSE、实采、Orin 时延或射频同步。
+
+### 双路 IQ 离线回放
+
+给示例增加 `--dft-size N`，文件内容切换为带 CP 的单时隙复基带采样。
+先用本地回环检查文件和参数，再将 RX 命令中的输入换成实际采集并完成同步的文件。
+
+```sh
+python -I -B examples/channel_processors/dual.py pdsch tx dl-iq.npy --dft-size 512
+python -I -B examples/channel_processors/dual.py pdsch rx dl-iq.npy --dft-size 512 --save-rx dl-rx.npz
+python -I -B examples/channel_processors/dual.py pusch tx ul-iq.npy --tpmi 2 --dft-size 4096
+python -I -B examples/channel_processors/dual.py pusch rx ul-iq.npy --tpmi 2 --dft-size 4096 --save-rx ul-rx.npz
+```
+
+- NPY 必须为 C 连续的 `complex64[2,T]`，行顺序为端口 0、1，从首个 CP 的首样点开始。
+  默认示例使用 15 kHz 子载波间隔，下行为 7.68 MS/s、7680 点，上行为 61.44 MS/s、61440 点。
+  复用 3 号 OFDM，发送比例为 1，接收比例为 1/N，中心频率补偿设为 0。
+  由采集侧完成 IQ 格式转换、采样率匹配、双通道对齐、定时和必要的频偏与相位补偿。
+  不在此处扫描帧头、截断长记录或自动归一化。示例生成的浮点波形未经 DAC 量程标定。
+- 可传 `--config radio.json` 指定完整参数。字段沿用 `dual.py` 的 `config` 返回值。
+  上行在文件里填写 tpmi，命令行省略 `--tpmi`。下行示例发送权重固定为
+  `[[1, 1j], [1, -1j]] / 2`，接收不读权重。示例发送载荷用种子 2401 生成。
+  双方须事先核对时隙、资源分配、RNTI、扰码和导频参数。收端只需配置和接收文件。
+- `--save-rx` 将恢复的 `received_tb`、所有接收阶段和 JSON 字符串 `metadata` 存入新的 NPZ。
+  元数据含配置、DFT 长度、诊断、CRC 和输入数组连续字节的 SHA-256（不含 NPY 文件头）。
+  CRC 失败时仍保存结果并返回 1。CRC 通过返回 0，验收时另与发送端逐字节核对 TB。
+  已有文件不会覆盖。不同后端可用下列方式核对输入和输出。
+
+```python
+import json
+import numpy as np
+
+with np.load("ul-rx.npz", allow_pickle=False) as result:
+    meta = json.loads(result["metadata"].item())
+    print(meta["input_sha256"], meta["tb_crc_ok"], result["received_tb"].tobytes().hex())
+    print(result["input_grid"].shape, result["data_llr"].size)
+```

@@ -1,4 +1,4 @@
-"""Private two-layer QPSK PDSCH experiment using the public receive chain.
+"""Two-layer QPSK PDSCH and PUSCH using the public receive chain.
 
 The optional effective channel is already in receive-port/layer coordinates.
 The DMRS path has no access to precoding weights or a physical channel.
@@ -27,20 +27,26 @@ def _array(value, shape, dtype, name):
     return value
 
 
-def receive(grid, cfg, *, effective=None, noise_floor=0.125, port_variance=None):
-    """Decode a two-Rx/two-layer type-1 ports-0/1 PDSCH experiment.
+def receive(grid, cfg, *, effective=None, noise_floor=0.125, port_variance=None, uplink=False):
+    """Decode a two-Rx/two-layer type-1 ports-0/1 grid.
 
     Both modes use module 5 ZF and module 8 layer demapping. Symbols and
     variances share RE-major/codeword order. No payload arrays leave the device.
-    This private scope requires normal CP, QPSK, zero-dB ratios and no PTRS.
+    Only normal CP and QPSK are supported. UL pilots use the CDM2 boost.
     """
     if type(cfg) is not dict:
         raise TypeError('cfg must be an ordinary dict')
-    if cfg['direction'] != 'pdsch':
+    if ul.RADIO - cfg.keys():
+        raise ValueError('missing radio configuration fields')
+    if uplink:
+        geometry = ul.dual_uplink_config(cfg)
+        if effective is not None:
+            raise ValueError('PUSCH requires DMRS estimation')
+    elif cfg['direction'] != 'pdsch':
         raise ValueError('expected direction=pdsch')
-    if (type(cfg['nof_layers']) is not int or cfg['nof_layers'] != 2
-            or type(cfg.get('nof_ports')) is not int or cfg['nof_ports'] != 2
-            or cfg['modulation'] != 'QPSK' or cfg['dmrs_type'] != 1):
+    elif (type(cfg['nof_layers']) is not int or cfg['nof_layers'] != 2
+          or type(cfg.get('nof_ports')) is not int or cfg['nof_ports'] != 2
+          or cfg['modulation'] != 'QPSK' or cfg['dmrs_type'] != 1):
         raise NotImplementedError('requires two layers, two ports, QPSK and type-1 DMRS')
     if any(cfg.get(k, 0.0) != 0.0 for k in ('data_to_sss_db', 'dmrs_to_sss_db')) or cfg.get('ptrs') is not None:
         raise NotImplementedError('requires zero-dB power ratios and no PTRS')
@@ -49,7 +55,8 @@ def receive(grid, cfg, *, effective=None, noise_floor=0.125, port_variance=None)
     # Reuse the public radio bounds validation without changing its single-layer
     # contract. Coding receives the original two-layer metadata below.
     radio = {k: cfg[k] for k in ul.RADIO}
-    geometry = SchConfig.from_dict(dict(radio, nof_layers=1))
+    if not uplink:
+        geometry = SchConfig.from_dict(dict(radio, nof_layers=1))
     actual = SimpleNamespace(**radio)
     shape = (2, 14, 12 * actual.grid_n_rb)
     _array(grid, shape, xp.complex64, 'grid')
@@ -72,6 +79,8 @@ def receive(grid, cfg, *, effective=None, noise_floor=0.125, port_variance=None)
         if port_variance is not None:
             raise ValueError('DMRS mode estimates its own port noise')
         pilots = generate_dmrs(cfg).value
+        if uplink:
+            pilots = pilots * xp.float32(10 ** (3 / 20))
         _array(pilots, (2 * plan.dmrs_l.size,), xp.complex64, 'DMRS reference')
         pilots = pilots.reshape(2, len(cfg['dmrs_symbols']), 6 * cfg['rb_count'])
         config = channel_estimation.ChannelEstimatorConfig(
@@ -79,6 +88,8 @@ def receive(grid, cfg, *, effective=None, noise_floor=0.125, port_variance=None)
             rb_count=cfg['rb_count'], bwp_start_rb=cfg['bwp_start_rb'],
             start_symbol=cfg['start_symbol'], nof_symbols=cfg['nof_symbols'],
             dmrs_symbols=tuple(cfg['dmrs_symbols']), noise_floor=noise_floor)
+        if not bool(xp.any(grid[:, plan.dmrs_l, plan.dmrs_k[0]])):
+            raise ValueError('missing DMRS energy')
         estimate = channel_estimation.estimate_channel(grid, pilots, config)
         channel, noise = estimate.channel_estimates, estimate.noise_variances
         front = dict(dmrs_reference=pilots, dmrs_l=plan.dmrs_l, dmrs_k=plan.dmrs_k,
@@ -89,6 +100,9 @@ def receive(grid, cfg, *, effective=None, noise_floor=0.125, port_variance=None)
     _array(noise, (2,), xp.float32, 'port noise')
     if not bool(xp.all(xp.isfinite(channel))) or not bool(xp.all(xp.isfinite(noise) & (noise > 0))):
         raise ValueError('invalid channel estimate or port noise')
+    if uplink and actual.dc_position is not None:
+        # 保留 DC 在码字中的位置。零信道让 ZF 同时擦除两层，方差为正无穷。
+        channel[:, :, :, actual.dc_position] = 0
     symbols, variance = channel_estimation.equalize(
         grid[:, plan.data_l, plan.data_k], channel[:, :, plan.data_l, plan.data_k],
         noise, algorithm='ZF', tx_scaling=1.0)
@@ -108,11 +122,20 @@ def receive(grid, cfg, *, effective=None, noise_floor=0.125, port_variance=None)
                   data_l=plan.data_l, data_k=plan.data_k, data_llr_float=floating,
                   data_llr_quantized=quantized, data_gold=gold, data_llr=llr,
                   **front, **coding)
-    diagnostics = dict(coding=diag, direction='pdsch', nof_layers=2, nof_rx_ports=2,
+    diagnostics = dict(coding=diag, direction=actual.direction, nof_layers=2, nof_rx_ports=2,
                        modulation='QPSK', G=plan.total_bits, data_re=int(plan.data_l.size),
                        channel_mode=mode, equalization_interface='channel_estimation.equalize',
                        channel_estimation_interface=None if effective is not None else 'channel_estimation.estimate_channel',
                        layer_demapping_interface='precoding.demap_layers',
                        payload_backend='CuPy CUDA' if GPU else 'NumPy CPU',
-                       host_payload_fallback=False, scope='private two-layer QPSK experiment')
+                       host_payload_fallback=False, scope='two-layer QPSK')
+    if uplink:
+        status = dict(harq='unknown', csi1='unknown', csi2='unknown')
+        control = {key: xp.empty(0, dtype=xp.uint8) for key in status}
+        stages.update(control)
+        diagnostics.update(tpmi=cfg['tpmi'], rx_ports=[0, 1], dmrs_ports=[0, 1],
+                           dc_position=actual.dc_position, dmrs_boost_db=3.,
+                           G_total=plan.total_bits, G_ulsch=plan.total_bits)
+        return ul.PuschResult(tb, bool(ok), **control, status=status, stages=stages,
+                              diagnostics=diagnostics)
     return ul.PdschOfflineResult(tb, bool(ok), stages, diagnostics)

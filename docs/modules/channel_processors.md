@@ -18,13 +18,13 @@ python -I -B tests/channel_processors/verify.py --output artifacts/group9-gpu
 | 调用 | 输入 | 结果 |
 |---|---|---|
 | `pdsch_tx(tb, cfg)` | 打包 uint8[TBS/8]，MSB 在前 | grid 为 complex64[端口,14,12×网格 RB]，单码字 1–4 层 |
-| `pusch_rx(grid, cfg)` | 同布局，1/2/4 个接收端口，单层 | tb_bytes、tb_crc_ok、逐位 uint8 的 harq/csi1/csi2 和 status |
-| `pusch_tx_offline(tb, cfg)` | 单层 QPSK，无 UCI 和变换预编码 | 上行 grid，CDM2 导频幅度为 10^(3/20) |
-| `pdsch_rx_offline(grid, cfg)` | 单层 QPSK 下行网格 | DMRS 估计均衡后返回 tb_bytes、tb_crc_ok |
+| `pusch_rx(grid, cfg)` | 同布局，单层 1/2/4 接收端口或双层 2 接收端口 | tb_bytes、tb_crc_ok、逐位 uint8 的 harq/csi1/csi2 和 status |
+| `pusch_tx_offline(tb, cfg)` | 单层或双层 QPSK，无 UCI 和变换预编码 | 上行 grid，CDM2 导频幅度为 10^(3/20) |
+| `pdsch_rx_offline(grid, cfg)` | 单层或双层 QPSK 下行网格 | DMRS 估计均衡后返回 tb_bytes、tb_crc_ok |
 
 四个入口另返回 stages 和 diagnostics。发端经历 TB CRC、分段、LDPC、速率匹配、加扰、调制、层与端口映射。收端按端口估计信道、合并均衡，必要时逆变换，解调解扰后分离 UCI 与 UL-SCH，再译码。LLR 正值倾向 0，有限 int8 范围 ±120。上行仅覆盖当前样本中的短控制字段组合，未实现通用 HARQ 进程管理。
 
-数组由调用方持有，输入不原地修改。stages 中的输入或切片可能共享存储，需修改时先复制。载荷计算保留在所选后端。配置、边界检查、计数、噪声/SINR、CRC 和迭代状态等小量诊断会触发主机同步，完整数组只在测试对比和显式保存时传回。静态 LDPC 表和 CUDA 核复用，首次建表含同步。未验证多设备并发。权重按 [端口,层] 输入，仅支持正实数缩放的方形单位阵。传给 8 号前按 [层,端口] 转置，不取共轭。当前对角阵转置不改变数值。
+数组由调用方持有，输入不原地修改。stages 中的输入或切片可能共享存储，需修改时先复制。载荷计算保留在所选后端。配置、边界检查、计数、噪声/SINR、CRC 和迭代状态等小量诊断会触发主机同步，完整数组只在测试对比和显式保存时传回。静态 LDPC 表和 CUDA 核复用，首次建表含同步。未验证多设备并发。下行权重按 [端口,层] 输入，未指定 nof_ports 的原路径仅支持正实数缩放的方形单位阵。传给 8 号前按 [层,端口] 转置，不取共轭。当前对角阵转置不改变数值。
 
 ## 验收口径
 
@@ -60,7 +60,7 @@ trace = OfflineSlot(0, 26, 512).roundtrip(grid, slot_idx=10)
 xp.testing.assert_allclose(trace.rx_grid, grid, rtol=1e-5, atol=1e-5)
 ```
 
-配置字典来自主机。仅支持普通 CP、连续 PRB、type 1 DMRS、QPSK 至 256QAM。下行按 1–4 层依次分配 DMRS 端口，上行按单层计算，接收端口数不增加数据容量。rb_start 相对 BWP。可选 reserved 列表中的 rb_begin、rb_end 使用从 Point A 起算的绝对 RB，按 rb_stride 取左闭右开区间，symbols 和 re_offsets 指定符号及块内偏移。预留位置只影响数据。导频坐标表示实际导频位置，CDM 保留范围可大于导频占用范围。
+配置字典来自主机。仅支持普通 CP、连续 PRB、type 1 DMRS、QPSK 至 256QAM。下行按 1–4 层依次分配 DMRS 端口，上行按实际层数计算，接收端口数不增加数据容量。rb_start 相对 BWP。可选 reserved 列表中的 rb_begin、rb_end 使用从 Point A 起算的绝对 RB，按 rb_stride 取左闭右开区间，symbols 和 re_offsets 指定符号及块内偏移。预留位置只影响数据。导频坐标表示实际导频位置，CDM 保留范围可大于导频占用范围。
 
 坐标均为当前后端的 int32 数组。data_l 和 data_k 是一维配对坐标，先符号后子载波。dmrs_l 在各发送端口间共用，dmrs_k 每个发送端口一行。上行 total_bits 包含 UCI 资源，保留 DC 对应的位置。生成坐标时 nonzero 可能引起同步。
 
@@ -107,7 +107,7 @@ python -B tools/run_tests.py --modules group9 --backend both --no-bench --check-
 
 本例沿用 DL1 的资源几何，重新生成 42 字节载荷。每层使用 255 个数据 RE，
 两层 QPSK 共 1020 个编码比特。每端口有 12 个 type-1 导频 RE。
-这是自建闭环，不计入 51 条官方向量。公共 `pdsch_tx` 仍只接受缩放单位阵。
+这是自建闭环，不计入 51 条官方向量。以下私有对照仍保留，公共双层调用见下节。
 
 1. 私有 `dl._pdsch_tx_2x2` 对数据和同坐标的两层 DMRS 使用同一个
    `W=[[1,i],[1,-i]]/2`（端口 × 层），不再额外缩放或共轭。
@@ -133,3 +133,34 @@ python -B tools/run_tests.py --modules group9 --backend both --no-bench --check-
 - 两方向另测 ±50 Hz 频偏。从第一个 CP 样点起连续旋转，用独立 NumPy 参考去 CP、FFT 并检查接收网格，再验证 TB 和 CRC。未将频偏传给解码器，这两个固定点不能确定频偏捕获范围。
 - 双层 DL 使用两径延迟 0、2，初相 π/2，零 CFO。另注入固定种子 3507 的独立复高斯样本，两个端口时域复方差为 0.002 和 0.008。此处是固定输入回归，不作为按 SNR 扫点的性能结果。分别验证逐样点线性叠加、去 CP 后的噪声 FFT 和有符号频点上的接收网格。
 - 已知模式可传入 [Rx,层,K] 等效频响和 DFT 后的端口复方差。DMRS 模式只给接收网格及正常无线配置，拒绝外部方差，不提供权重、抽头和初相。导频和数据位置分报估计误差。以实际 cbf16 输入独立求逆，比较符号和逐层噪声方差，再核对硬判、TB 与 CRC。当前未为两径估计最大误差设置额外验收阈值。
+
+## 双层外部网格回放（#11）
+
+在仓库根目录设置后端后，分别运行以下命令。示例使用自建载荷，沿用 DL1 和 UL0 几何。
+TX 只输出网格。RX 进程只读取指定的 NPY，外部采集解调得到的同布局数组也可直接替换。
+实际回放须将示例配置换成对应的无线参数。示例不会覆盖已有文件。
+
+```sh
+python -I -B examples/channel_processors/dual.py pdsch tx dl.npy
+python -I -B examples/channel_processors/dual.py pdsch rx dl.npy
+python -I -B examples/channel_processors/dual.py pusch tx ul.npy --tpmi 2
+python -I -B examples/channel_processors/dual.py pusch rx ul.npy --tpmi 2
+python -I -B tests/channel_processors/test_dual_link.py
+```
+
+- 包级四个函数签名不变。普通 CP、单码字 QPSK、Type 1，`nof_layers=2`。
+  RX 输入是当前后端连续 complex64[2,14,K]，依次为接收端口 0、1。仅 DMRS 估计，
+  噪声下限 1e-6，ZF 的 tx_scaling=1。已知信道只用于原私有实验。
+- 下行在 DL1 配置加 `nof_ports=2`。TX 的 precoding_weights 为当前后端满秩
+  complex64[端口,层]，RX 不需要权重。原归档配置不增加 nof_ports。
+- 上行在完整 UL0 配置改 `rx_ports=[0,1]`，加整数 `tpmi=0/1/2`。
+  限 CRB0、CDM2、RV0 新数据，无 UCI、PTRS、变换预编码或额外预留。
+  8 号码本按 [层,端口] 存储，普通转置得到 TX 阶段 precoding_weights。
+  两层导频同坐标、端口 0/1 以 FD-OCC 区分。数据和导频共用码本，
+  单位导频 dmrs_layer_symbols 在预编码前乘 10^(3/20)，RX 用同幅参考估计等效信道。
+- RX 阶段 channel_estimate 为 [Rx,层,14,K]。equalized_symbols 与 equalized_variance
+  均按 RE 优先、层次之展开。每 RE 的 data_llr 依次是层 0 I/Q、层 1 I/Q。
+  UL0 双层 G=7488，DC 3068 占 13 个数据 RE，52 个 LLR 清零且方差为正无穷。
+  UCI 返回三个空 uint8 数组及 unknown 状态。双层 diagnostics 直接提供 G 和 channel_mode。
+- 自建时域测试使用种子 2401、2402，单位阵与上述 H，每方向独立验证。
+  不涵盖双层 MMSE、实采、Orin 时延或射频同步。

@@ -19,7 +19,7 @@
 
 以 release_25_10 的 tests/unittests/phy/upper/channel_processors/{pdsch,pusch} 中 processor 声明和原始归档为输入，路径与哈希见[清单](../tests/vectors/channel_processors.json)。每个下行例有打包 TB 和目标网格，上行例有输入网格、TB、HARQ、CSI1、CSI2。网格每记录 12 字节，依次为端口 u8、符号 u8、子载波小端 u16 和小端 complex64。空位置补零，重复坐标或非法记录直接报错。
 
-lib/ran/precoding/precoding_codebooks.cpp 的 make_identity(L) 约定为 I/√L。保留该默认值。归档回放在配置中统一显式提供 I，按每端口幅度核验。两者多层时不同，禁止根据输出拟合增益。当前只处理方形缩放单位阵。
+lib/ran/precoding/precoding_codebooks.cpp 的 make_identity(L) 约定为 I/√L。保留该默认值。归档回放在配置中统一显式提供 I，按每端口幅度核验。两者多层时不同，禁止根据输出拟合增益。官方归档路径只处理方形缩放单位阵，双层扩展另见文末。
 
 ### 3.1 接收诊断字段（提案，关联 [#24](https://github.com/Triwalt/srsran-cupy/issues/24)）
 
@@ -50,3 +50,14 @@ lib/ran/precoding/precoding_codebooks.cpp 的 make_identity(L) 约定为 I/√L�
 | 1、9 号：处理器与缓存边界 | 保留四个函数签名；记录哪些 stage 是视图、哪些独立持有，用连续两次调用检查生命周期。按 [RFC 0005](0005-public-chain-acceptance.md) 分开记录正确性、整链常驻内存和同步开销。 |
 | 2、4、5、6、7、8、9 号：替换顺序 | 先用固定输入逐阶段比较，再切公共实现。旧权重参数是 `[P,L]`，建议由边界适配到 `[L,P]`；非对角权重未支持前须明确拒绝，不能按对角权重验收。 |
 | 1、9 号：跨向范围 | 建议只保留当前人工对齐的 QPSK 回归。高阶 QAM 若另立目标，先明确导频功率与资源条件；本次不以跨向通用互通为承诺。 |
+
+## 双层离线扩展（#11，提案）
+
+沿用包级 pdsch_tx(tb, cfg)、pdsch_rx_offline(grid, cfg)、pusch_tx_offline(tb, cfg)、pusch_rx(grid, cfg)。
+普通 CP、单码字 QPSK、Type 1、两层、两个端口，网格 complex64[2,14,K]。
+下行增加 nof_ports=2，发送显式 complex64[端口,层] 满秩权重，接收可去掉权重。
+上行使用 rx_ports=[0,1]、tpmi=0/1/2、CDM2、CRB0、RV0 新数据，禁用 UCI 与变换预编码。
+码本按 [层,端口] 普通转置，数据和导频同权，上行导频幅度乘 10**(3/20) 一次。
+接收仅由 DMRS 估计等效信道，ZF 后按 RE、层、I/Q 排列。DC 不删除，双层同时擦除。
+双层上行的 DC 若与导频重合，在估计前按端口和符号用同 FD-OCC 符号的邻近导频补点，保留原始接收样点。
+返回原方向结果类型，双层阶段与诊断见模块说明。保留原单层与下行官方归档配置。

@@ -156,7 +156,7 @@ def _weights(cfg, layers):
 def pdsch_tx(tb, cfg):
     """编码打包的 uint8 TB，返回带阶段数组的 TxResult。
 
-    cfg 是原 full51 字典；权重支持正实数缩放的单位矩阵。省略时为 I/sqrt(L)，
+    此内部常规路径使用原 full51 字典；权重支持正实数缩放的单位矩阵。省略时为 I/sqrt(L)，
     官方归档向量使用显式 I。grid 为 complex64 [port,14,12*grid_n_rb]。
     """
     actual, geom = _configuration(cfg)
@@ -164,17 +164,17 @@ def pdsch_tx(tb, cfg):
 
 
 def _pdsch_tx_2x2(tb, cfg):
-    """Private two-layer QPSK experiment with explicit [port, layer] weights.
+    """Two-layer QPSK transmission with explicit [port, layer] weights.
 
     Data and co-located type-1 DMRS layers use the same public precoder,
     without an additional identity normalization or cbf16 quantization.
-    Public transmitters retain their scaled-identity-only contract.
+    The package entry selects this path with explicit nof_ports=2.
     """
     actual, geom = _configuration(cfg)
     if actual.nof_layers != 2 or actual.modulation != 'QPSK':
-        raise NotImplementedError('private 2x2 PDSCH requires two QPSK layers')
+        raise NotImplementedError('2x2 PDSCH requires two QPSK layers')
     if type(cfg.get('nof_ports')) is not int or cfg['nof_ports'] != 2:
-        raise ValueError('private 2x2 PDSCH requires nof_ports=2')
+        raise ValueError('2x2 PDSCH requires nof_ports=2')
     weights = cfg.get('precoding_weights')
     require_array(weights, cp.complex64, ndim=2, name='precoding_weights')
     if weights.shape != (2, 2) or not bool(cp.all(cp.isfinite(weights))):
@@ -188,12 +188,20 @@ def _pdsch_tx_2x2(tb, cfg):
 
 
 def pusch_tx_offline(tb, cfg):
-    """生成 UL0 类无噪单层 QPSK 网格；CDM2 导频幅度为 10**(3/20)。
+    """生成单层或双层 QPSK 网格；CDM2 导频幅度为 10**(3/20)。
 
     不支持 UCI、变换预编码或 HARQ 合并，cfg 沿用 full51 的上行字典。
     """
     if not isinstance(cfg, dict):
         raise TypeError('cfg must be a plain dictionary')
+    if cfg.get('nof_layers') == 2:
+        from .ul import dual_uplink_config
+        actual = dual_uplink_config(cfg)
+        matrix = precoding.get_pusch_precoder(2, 2, cfg['tpmi'])
+        weights = cp.ascontiguousarray(matrix.to_port_by_layer()).copy()
+        return _transmit(tb, cfg, actual, actual, dmrs_boost_db=3., _mimo_weights=weights)
+    if 'tpmi' in cfg:
+        raise ValueError('tpmi requires two layers')
     names = {f.name for f in fields(SchConfig)}
     missing = names - cfg.keys()
     if missing:
@@ -242,15 +250,18 @@ def _transmit(tb, cfg, actual, geom, *, dmrs_boost_db=0.0, _mimo_weights=None):
     refs = generate_dmrs(cfg)
     pilot_layers = refs.value.reshape(actual.nof_layers, -1)
     if _mimo_weights is None:
-        # 公共入口仅接受缩放单位阵，不跨不同子载波上的 CDM 组混合。
+        # 常规下行仅接受缩放单位阵，不跨不同子载波上的 CDM 组混合。
         pilots = pilot_layers * (scale * cp.float32(10 ** (dmrs_boost_db / 20)))
     else:
-        # 两层 type-1 端口 1000/1001 共享 RE，以频域 OCC 区分。
+        # 两层 type-1 端口（下行 1000/1001，上行 0/1） 共享 RE，以频域 OCC 区分。
         pilot_l = refs.symbol.reshape(2, -1)
         pilot_k = refs.subcarrier.reshape(2, -1)
         if not bool(cp.all(pilot_l[0] == pilot_l[1]) & cp.all(pilot_k[0] == pilot_k[1])):
-            raise ValueError('private 2x2 DMRS layers must share coordinates')
-        pilots = precoding.apply_precoding(pilot_layers, matrix, quantize_cbf16=False)
+            raise ValueError('2x2 DMRS layers must share coordinates')
+        reference_layers = pilot_layers
+        if dmrs_boost_db:
+            reference_layers = pilot_layers * cp.float32(10 ** (dmrs_boost_db / 20))
+        pilots = precoding.apply_precoding(reference_layers, matrix, quantize_cbf16=False)
     mapped = sequences.ReferenceSignals(refs.port, refs.symbol, refs.subcarrier, pilots.ravel())
     sequences.map_reference(mapped, grid)
     dmrs_mask = cp.zeros_like(grid, dtype=cp.bool_)
@@ -301,5 +312,9 @@ def _transmit(tb, cfg, actual, geom, *, dmrs_boost_db=0.0, _mimo_weights=None):
             precoding='explicit 2x2 [port,layer], no additional scaling',
             dmrs_precoder='precoding.apply_precoding',
             dmrs_mapping='co-located type1 layers, frequency OCC, then port precoding',
-            implementation_revision='group9-private-pdsch-2x2-v1')
+            implementation_revision='group9-pdsch-2x2-v1')
+        if actual.direction == 'pusch':
+            diagnostics.update(precoding='PUSCH codebook', tpmi=cfg['tpmi'], dmrs_ports=[0, 1],
+                               dmrs_scale=10 ** (dmrs_boost_db / 20),
+                               implementation_revision='group9-pusch-2x2-v1')
     return TxResult(grid, stages, diagnostics)

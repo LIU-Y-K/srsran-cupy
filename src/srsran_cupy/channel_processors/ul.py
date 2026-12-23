@@ -1,4 +1,4 @@
-"""单层 PUSCH 接收：将校验后的 OFDM 资源网格译码为 UL-SCH 和 UCI。
+"""单层及双层 PUSCH 接收：将校验后的 OFDM 资源网格译码为 UL-SCH 和 UCI。
 
 模块输入不包含文件名、预期输出或测试用例编号。
 """
@@ -67,8 +67,30 @@ def validate(cfg):
     return len(cfg['rx_ports']),14,12*cfg['grid_n_rb']
 
 
+def dual_uplink_config(cfg):
+    """单层校验只负责公共字段，实际规划和编解码始终使用两层。"""
+    from dataclasses import replace
+    if type(cfg) is not dict or set(cfg) != RADIO | EXTRA | {'tpmi'}:
+        raise ValueError('expected PUSCH fields and tpmi')
+    if type(cfg['tpmi']) is not int or cfg['tpmi'] not in range(3):
+        raise ValueError('expected TPMI 0/1/2')
+    if (type(cfg['nof_layers']) is not int or cfg['nof_layers'] != 2
+            or cfg['rx_ports'] != [0, 1] or cfg['rv'] != 0 or cfg['new_data'] is not True
+            or cfg['modulation'] != 'QPSK' or cfg['transform_precoding']
+            or any(cfg[k] for k in ('uci_harq_bits', 'uci_csi1_bits', 'uci_csi2_bits'))):
+        raise NotImplementedError('expected two-layer QPSK RV0 new data without UCI or transform')
+    single = dict(cfg, nof_layers=1)
+    del single['tpmi']
+    validate(single)
+    bounds = SchConfig.from_dict(dict({k: single[k] for k in RADIO}, rx_ports=[0]))
+    return replace(bounds, nof_layers=2, rx_ports=(0, 1))
+
+
 def pusch_rx(grid,cfg):
     """依次完成接收前端、UCI 解复用及 UL-SCH 译码，保留各阶段数组和诊断信息。"""
+    if isinstance(cfg, dict) and cfg.get('nof_layers') == 2:
+        from ._mimo_rx import receive
+        return receive(grid, cfg, uplink=True, noise_floor=1e-6)
     return _pusch_rx(grid, cfg, allow_empty=False)
 
 

@@ -72,7 +72,7 @@ def _integer(value, lo, hi, field):
 def plan_resources(cfg):
     """按符号、子载波顺序返回数据坐标，导频坐标按端口分行。
 
-    上行只支持单层，导频坐标按发送端口计。total_bits 包含待解复用的 UCI。
+    上行支持单层或双层 QPSK，导频坐标按发送端口计。单层 total_bits 包含 UCI。
     """
     dl = cfg["direction"] == "pdsch"
     if not dl and cfg["direction"] != "pusch":
@@ -82,7 +82,10 @@ def plan_resources(cfg):
     qm = {"QPSK": 2, "16QAM": 4, "64QAM": 6, "256QAM": 8}.get(cfg["modulation"])
     if qm is None:
         raise ValueError("invalid modulation")
-    layers = _integer(cfg["nof_layers"], 1, 4 if dl else 1, "nof_layers")
+    layers = _integer(cfg["nof_layers"], 1, 4 if dl else 2, "nof_layers")
+    if not dl and layers == 2 and (qm != 2 or cfg.get("rx_ports") not in ([0, 1], (0, 1))
+                                    or cfg["cdm_groups_without_data"] != 2):
+        raise ValueError("two-layer PUSCH requires QPSK, CDM2 and receive ports 0/1")
     cdm = _integer(cfg["cdm_groups_without_data"], (layers + 1) // 2, 2, "CDM groups")
     width = _integer(cfg["grid_n_rb"], 1, 275, "grid_n_rb")
     bwp = _integer(cfg["bwp_start_rb"], 0, width - 1, "bwp_start_rb")

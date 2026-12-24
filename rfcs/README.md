@@ -21,6 +21,7 @@
 | [0005](0005-public-chain-acceptance.md) | 全公共模块端到端集成与验收 | 草案 · [#24](https://github.com/Triwalt/srsran-cupy/issues/24) | 1–9 号 | Triwalt（3 号） |
 | [0006](0006-waveform-channel.md) | 统一时域信道仿真与同步损伤注入 | 草案 · [#35](https://github.com/Triwalt/srsran-cupy/issues/35) | 1、3、4、5、8、9 号 | Triwalt（3 号） |
 | [0007](0007-link-benchmark.md) | 端到端通信性能与实时性 Benchmark | 草案 · [#36](https://github.com/Triwalt/srsran-cupy/issues/36) | 1–9 号 | Triwalt（3 号） |
+| [0008](0008-rf-stream-acceptance.md) | 真实射频接口与连续采样流验收 | 草案 · [#75](https://github.com/Triwalt/srsran-cupy/issues/75) | 1、3、5、9 号 | Triwalt（3 号） |
 
 2026-12-18 补录 #25 的[1 号正式评审](https://github.com/Triwalt/srsran-cupy/pull/25#pullrequestreview-6372304332)与[合入提交 `6a3d6bb`](https://github.com/Triwalt/srsran-cupy/commit/6a3d6bb1ca84a588e9fb7edd38dca34762df7022)。2026-12-16 的定稿仅覆盖 RFC 0002 的分层 CI 与实机验收规则、RFC 0003 的 OFDM 模块级契约及验收范围。其他 RFC 和执行任务分别跟进。
 
